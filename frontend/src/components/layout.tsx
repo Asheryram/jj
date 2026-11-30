@@ -1659,6 +1659,15 @@ export function PublicFooter() {
             </p>
           )}
           <p className="pt-1">© 2026 JKBK DATA HUB. All rights reserved.</p>
+          <p>
+            Want an app like this built?{' '}
+            <a
+              href="mailto:ashertettehabotsi@gmail.com?subject=App%20development%20enquiry"
+              className="underline underline-offset-2 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              ashertettehabotsi@gmail.com
+            </a>
+          </p>
         </div>
       </div>
     </footer>
