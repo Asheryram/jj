@@ -94,6 +94,21 @@ export class MailerService {
     return this.config.get<string>('MAIL_FROM')?.trim() || 'JamesDataConsult <onboarding@resend.dev>'
   }
 
+  /**
+   * Where replies go. The sending address (support@contact.jkbkdatahub.com,
+   * through Resend) can send but has no mailbox behind it, so before this an
+   * agent who hit Reply, including the application email that tells them to,
+   * was writing to nobody. Replies now land in the real support inbox, which
+   * feeds the help desk.
+   *
+   * MAIL_REPLY_TO overrides it; set it to "none" to send without a Reply-To.
+   */
+  get replyTo(): string | null {
+    const configured = this.config.get<string>('MAIL_REPLY_TO')?.trim()
+    if (configured?.toLowerCase() === 'none') return null
+    return configured || 'JKBK Data Hub Support <support@jkbkdatahub.com>'
+  }
+
   /** True while sending from Resend's shared domain, delivery is limited. */
   get usingSharedSender(): boolean {
     return this.resendFrom.includes('onboarding@resend.dev')
@@ -184,6 +199,7 @@ export class MailerService {
       await this.transporter.sendMail({
         from: this.smtpFrom,
         to: mail.to,
+        ...(this.replyTo ? { replyTo: this.replyTo } : {}),
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
@@ -223,6 +239,7 @@ export class MailerService {
         body: JSON.stringify({
           from,
           to: [mail.to],
+          ...(this.replyTo ? { reply_to: this.replyTo } : {}),
           subject: mail.subject,
           text: mail.text,
           html: mail.html,
