@@ -138,8 +138,11 @@ export default function Track() {
           <Callout tone="warning" title="We could not find that order">
             Check the reference and make sure the phone number is the one you bought with. If it
             still does not show up, contact the agent you bought from, or{' '}
-            <Link to={shopPath('/contact')} className="font-semibold underline">
-              contact us
+            <Link
+              to={`${shopPath('/support')}?ref=${encodeURIComponent(reference.trim())}`}
+              className="font-semibold underline"
+            >
+              report a problem
             </Link>{' '}
             with your reference.
           </Callout>

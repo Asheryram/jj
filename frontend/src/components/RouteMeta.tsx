@@ -59,6 +59,14 @@ const ROUTES: { match: (path: string) => boolean; meta: Meta }[] = [
     },
   },
   {
+    match: (p) => /^\/(s\/[^/]+\/)?support$/.test(p),
+    meta: {
+      title: `Report a Problem | ${SITE}`,
+      description:
+        'Report a problem with an order, a payment, a refund or your account. Tell us what went wrong and our support team will get back to you. No account required.',
+    },
+  },
+  {
     match: (p) => p === '/track',
     meta: {
       title: `Track Your Order | ${SITE}`,

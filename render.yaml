@@ -93,6 +93,10 @@ services:
       # support@jkbkdatahub.com; "none" sends without a Reply-To.
       - key: MAIL_REPLY_TO
         sync: false
+      # Optional. Where the "Report a problem" form sends client reports.
+      # Defaults to support@jkbkdatahub.com.
+      - key: SUPPORT_INBOX
+        sync: false
       # Powers the " Assistant " assistant (agent, admin, superadmin). A free
       # key from console.groq.com/keys works, no card, no daily cap the way
       # some other providers' free tiers have. Left unset, the feature

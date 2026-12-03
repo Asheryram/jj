@@ -157,6 +157,17 @@ export interface AdminLicenseStatus {
   lastError: string | null
 }
 
+/** The kinds of problem the support form offers; mirrors `ISSUE_KINDS` on the backend. */
+export type IssueKind =
+  | 'not_delivered'
+  | 'payment'
+  | 'wrong_number'
+  | 'refund'
+  | 'checker'
+  | 'account'
+  | 'agent'
+  | 'other'
+
 export class ApiError extends Error {
   // Declared as fields rather than constructor parameter properties: the app
   // builds with `erasableSyntaxOnly`, which forbids the shorthand.
@@ -1624,6 +1635,22 @@ export const api = {
     request<FeedbackReport>('/feedback', { method: 'POST', body: { category, message } }),
 
   myFeedback: () => request<FeedbackReport[]>('/feedback/mine'),
+
+  /**
+   * A client's problem report, emailed to the support inbox. Public, guests
+   * use it, but a signed-in caller's token still goes along so the email can
+   * say whose account it is.
+   */
+  reportIssue: (input: {
+    kind: IssueKind
+    name: string
+    phone: string
+    email?: string
+    reference?: string
+    message: string
+    shop?: string
+    website?: string
+  }) => request<{ sent: true }>('/support/report', { method: 'POST', body: input }),
 
   // Subscription: whether selling is paused (public), and the admin's full picture
   licenseStatus: () => request<PublicLicenseStatus>('/license/status', { auth: false }),

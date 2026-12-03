@@ -517,6 +517,7 @@ export function DataRequest() {
 
 export function Contact() {
   const registerPath = useRegisterPath()
+  const shopPath = useShopPath()
   const rows: [string, ReactNode][] = []
   rows.push(['Trading name', TRADING_NAME])
   if (BUSINESS.legalName) rows.push(['Registered name', BUSINESS.legalName])
@@ -558,6 +559,16 @@ export function Contact() {
           your reference on the <Link className="font-semibold underline" to="/track">track page</Link>.
         </Callout>
       )}
+
+      <Section title="Something went wrong?">
+        <p>
+          <Link className="font-semibold underline" to={shopPath('/support')}>
+            Report a problem
+          </Link>{' '}
+          with an order, a payment, a refund or your account. It goes straight to our support
+          team, and the form asks for what they need to sort it out.
+        </p>
+      </Section>
 
       <Section title="Selling with us">
         <p>

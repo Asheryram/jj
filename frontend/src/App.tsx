@@ -23,6 +23,7 @@ import Storefront from './pages/Storefront'
 import Checkers from './pages/Checkers'
 import Buy from './pages/Buy'
 import Track from './pages/Track'
+import Support from './pages/Support'
 
 import Dashboard from './pages/app/Dashboard'
 import Earnings from './pages/app/Earnings'
@@ -250,6 +251,8 @@ export default function App() {
             <Route path="/cookies" element={<CookiePolicy />} />
             <Route path="/data-request" element={<DataRequest />} />
             <Route path="/contact" element={<Contact />} />
+            {/* Public: a guest buyer with a problem has no account to sign in to. */}
+            <Route path="/support" element={<Support />} />
             {/* Where Paystack sends the customer back to. Public: a guest paying
                 with Mobile Money has no account, and the reference in the URL is
                 checked with Paystack rather than believed. */}
@@ -281,6 +284,7 @@ export default function App() {
             <Route path="cookies" element={<CookiePolicy />} />
             <Route path="data-request" element={<DataRequest />} />
             <Route path="contact" element={<Contact />} />
+            <Route path="support" element={<Support />} />
               <Route path="buy/:productId" element={<PauseGate kind="buy"><Buy /></PauseGate>} />
               {/* Where Paystack sends a buyer back to, when they paid from
                   inside this shop, the backend builds this URL itself from

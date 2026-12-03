@@ -1134,6 +1134,9 @@ export function PublicShell() {
           <Link to={shopPath('/track')} onClick={close} className={menuLink}>
             <SearchIcon className="size-5" /> Track an order
           </Link>
+          <Link to={shopPath('/support')} onClick={close} className={menuLink}>
+            <HelpIcon className="size-5" /> Report a problem
+          </Link>
         </nav>
         <div className="mt-4 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-700">
           {session ? (
@@ -1614,6 +1617,7 @@ export function PublicFooter() {
             ['Airtime', shopPath('/shop')],
             ['Result checkers', shopPath('/checkers')],
             ['Track an order', shopPath('/track')],
+            ['Report a problem', shopPath('/support')],
           ]}
         />
         <FooterColumn

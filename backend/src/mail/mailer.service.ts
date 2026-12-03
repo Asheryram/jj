@@ -8,6 +8,12 @@ export interface Mail {
   /** Plain text. Always sent, some mail clients and most filters prefer it. */
   text: string
   html: string
+  /**
+   * Who a reply to this one message should reach, instead of the support
+   * inbox. For mail sent TO support on a client's behalf (a problem report),
+   * where the person answering has to reach the client, not themselves.
+   */
+  replyTo?: string
 }
 
 /**
@@ -109,6 +115,12 @@ export class MailerService {
     return configured || 'JKBK Data Hub Support <support@jkbkdatahub.com>'
   }
 
+  /** The Reply-To for one message, under the key the transport calls it: its own if it names one, the support inbox otherwise. */
+  private replyHeader<K extends string>(mail: Mail, key: K): Partial<Record<K, string>> {
+    const replyTo = mail.replyTo || this.replyTo
+    return (replyTo ? { [key]: replyTo } : {}) as Partial<Record<K, string>>
+  }
+
   /** True while sending from Resend's shared domain, delivery is limited. */
   get usingSharedSender(): boolean {
     return this.resendFrom.includes('onboarding@resend.dev')
@@ -199,7 +211,7 @@ export class MailerService {
       await this.transporter.sendMail({
         from: this.smtpFrom,
         to: mail.to,
-        ...(this.replyTo ? { replyTo: this.replyTo } : {}),
+        ...this.replyHeader(mail, 'replyTo'),
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
@@ -239,7 +251,7 @@ export class MailerService {
         body: JSON.stringify({
           from,
           to: [mail.to],
-          ...(this.replyTo ? { reply_to: this.replyTo } : {}),
+          ...this.replyHeader(mail, 'reply_to'),
           subject: mail.subject,
           text: mail.text,
           html: mail.html,
