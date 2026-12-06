@@ -72,6 +72,7 @@ export default function Treasury() {
   /** A transfer not confirmed yet: "Not confirmed" asks what to do first. */
   const [sortingOut, setSortingOut] = useState<TreasuryOverview['transfers'][number] | null>(null)
   const [landing, setLanding] = useState<string | null>(null)
+  const [showAllTransfers, setShowAllTransfers] = useState(false)
 
   const load = () => {
     api
@@ -155,6 +156,14 @@ export default function Treasury() {
   }
 
   const unclassified = data.topups.filter((t) => t.source === 'unclassified')
+  // Recent history is enough day to day. Anything still waiting on somebody
+  // (no answer, OTP, pending) is always shown, however old: it needs action.
+  const RECENT_TRANSFERS = 8
+  const unsettled = (status: string) => status === 'pending' || status === 'otp' || status === 'unknown'
+  const visibleTransfers = showAllTransfers
+    ? data.transfers
+    : data.transfers.filter((t, i) => i < RECENT_TRANSFERS || unsettled(t.status))
+  const hiddenTransfers = data.transfers.length - visibleTransfers.length
   const gap =
     data.liveBalance !== null && data.expectedLiveBalance !== null ? data.expectedLiveBalance - data.liveBalance : null
 
@@ -302,7 +311,7 @@ export default function Treasury() {
       </div>
 
       <Card className="mt-3">
-        <CardHead title="Transfers out" subtitle="Every float refill and withdrawal sent from the Paystack balance." />
+        <CardHead title="Transfers out" subtitle="Float refills and withdrawals sent from the Paystack balance, newest first." />
         {data.transfers.length === 0 ? (
           <div className="px-4 pb-4 sm:px-5">
             <EmptyState title="Nothing sent yet" />
@@ -319,7 +328,7 @@ export default function Treasury() {
               </tr>
             </thead>
             <tbody>
-              {data.transfers.map((t) => (
+              {visibleTransfers.map((t) => (
                 <tr key={t.id}>
                   <Td>
                     <p className="text-sm">{dateTime(t.createdAt)}</p>
@@ -362,6 +371,13 @@ export default function Treasury() {
               ))}
             </tbody>
           </TableWrap>
+        )}
+        {(hiddenTransfers > 0 || showAllTransfers) && data.transfers.length > RECENT_TRANSFERS && (
+          <div className="flex justify-center border-t border-slate-100 px-4 py-3 dark:border-slate-800">
+            <Button size="sm" variant="outline" onClick={() => setShowAllTransfers((v) => !v)}>
+              {showAllTransfers ? 'Show recent only' : `Show ${hiddenTransfers} older`}
+            </Button>
+          </div>
         )}
       </Card>
 
