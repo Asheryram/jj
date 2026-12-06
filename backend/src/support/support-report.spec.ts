@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { MailerService, type Mail } from '../mail/mailer.service'
 import type { PrismaService } from '../prisma/prisma.service'
-import { SupportService, supportMail, type IssueReport, type OrderFacts } from './support.service'
+import { SupportService, supportBrief, supportMail, type IssueReport, type OrderFacts } from './support.service'
 
 const report: IssueReport = {
   kind: 'not_delivered',
@@ -45,7 +45,7 @@ function service(
       return sent ? { sent: true } : { sent: false, reason: 'down' }
     },
   } as unknown as MailerService
-  const config = { get: (key: string) => env[key] } as never
+  const config = { get: (key: string) => ({ SUPPORT_BRIEF_TO: 'staff@example.com', ...env })[key] } as never
   const prisma = {
     order: {
       findUnique: async (args: { where: { reference: string }; select: Record<string, unknown> }) => {
@@ -58,13 +58,15 @@ function service(
   return { support: new SupportService(mailer, config, prisma), mails, selects }
 }
 
+const briefOf = (mails: Mail[]) => mails.find((m) => m.subject.startsWith('[Staff brief]'))!
+const ticketOf = (mails: Mail[]) => mails.find((m) => !m.subject.startsWith('[Staff brief]'))!
+
 test('a report goes to the support inbox, kind first in the subject', async () => {
   const { support, mails } = service({})
   assert.deepEqual(await support.report(report), { sent: true })
-  assert.equal(mails.length, 1)
-  assert.equal(mails[0].to, 'support@jkbkdatahub.com')
-  assert.equal(mails[0].subject, '[Not delivered] JDC-884120384, Ama Mensah (0241234567)')
-  assert.match(mails[0].text, /I paid for 5GB/)
+  assert.equal(ticketOf(mails).to, 'support@jkbkdatahub.com')
+  assert.equal(ticketOf(mails).subject, '[Not delivered] JDC-884120384, Ama Mensah (0241234567)')
+  assert.match(ticketOf(mails).text, /I paid for 5GB/)
 })
 
 test('replying reaches the client, not the support inbox', () => {
@@ -72,9 +74,8 @@ test('replying reaches the client, not the support inbox', () => {
 })
 
 test('with no email there is no Reply-To of the client, and the email says to call', () => {
-  const mail = supportMail('support@jkbkdatahub.com', { ...report, email: undefined })
-  assert.equal('replyTo' in mail, false)
-  assert.match(mail.text, /Call or text them/)
+  assert.equal('replyTo' in supportMail('support@jkbkdatahub.com', { ...report, email: undefined }), false)
+  assert.match(supportBrief('staff@example.com', { ...report, email: undefined }).text, /Call or text them/)
 })
 
 test('SUPPORT_INBOX overrides where reports go', async () => {
@@ -105,7 +106,7 @@ test('what the client typed cannot inject markup or a subject header', () => {
 })
 
 test('a signed-in reporter is named from their token', () => {
-  const mail = supportMail('support@jkbkdatahub.com', report, {
+  const mail = supportBrief('staff@example.com', report, {
     id: 'u1',
     role: 'agent',
     referralCode: 'KWAME77',
@@ -138,11 +139,10 @@ test('the per-message Reply-To wins over the default support one', async () => {
 test('a reference with the buyer\'s number goes through, and the email says it was checked', async () => {
   const { support, mails } = service({})
   await support.report(report)
-  assert.equal(mails.length, 1)
-  assert.match(mails[0].text, /Checked: the reference and the number they gave match this order/)
-  assert.match(mails[0].text, /Bundle: MTN 5GB/)
-  assert.match(mails[0].text, /Status: Delivered/)
-  assert.match(mails[0].text, /Paid: GHS 21.62/)
+  assert.match(briefOf(mails).text, /Checked: the reference and the number they gave match this order/)
+  assert.match(briefOf(mails).text, /Bundle: MTN 5GB/)
+  assert.match(briefOf(mails).text, /Status: Delivered/)
+  assert.match(briefOf(mails).text, /Paid: GHS 21.62/)
 })
 
 test('the number the bundle was sent to also counts, in any format', async () => {
@@ -150,8 +150,7 @@ test('the number the bundle was sent to also counts, in any format', async () =>
     [delivered.reference]: { ...delivered, buyerPhone: '0200000000', recipient: '233241234567' },
   })
   await support.report(report)
-  assert.equal(mails.length, 1)
-  assert.match(mails[0].text, /not the buyer's/)
+  assert.match(briefOf(mails).text, /not the buyer's/)
 })
 
 test('a reference that does not exist is refused, and nothing is sent', async () => {
@@ -181,8 +180,7 @@ test('an agent can report an order they sold, even though the buyer is someone e
     { ...report, phone: '0200000000' },
     { id: 'u1', role: 'agent', referralCode: 'KWAME77', phone: '0200000000', name: 'Kwame' },
   )
-  assert.equal(mails.length, 1)
-  assert.match(mails[0].text, /reported by the agent who sold this order/)
+  assert.match(briefOf(mails).text, /reported by the agent who sold this order/)
 })
 
 test('another agent cannot report that order', async () => {
@@ -206,15 +204,13 @@ test('a problem about an order needs the reference, even when the form is bypass
 test('a payment problem may be reported without a reference, and the email says nothing was checked', async () => {
   const { support, mails } = service({})
   await support.report({ ...report, kind: 'payment', reference: undefined })
-  assert.equal(mails.length, 1)
-  assert.match(mails[0].text, /nothing here has been checked against an order/)
+  assert.match(briefOf(mails).text, /nothing here has been checked against an order/)
 })
 
 test('an account problem needs no reference and carries no order warning', async () => {
   const { support, mails } = service({})
   await support.report({ ...report, kind: 'account', reference: undefined })
-  assert.equal(mails.length, 1)
-  assert.equal(/checked against an order/.test(mails[0].text), false)
+  assert.equal(/checked against an order/.test(briefOf(mails).text), false)
 })
 
 test('if the order cannot be checked, the report is refused rather than sent unchecked', async () => {
@@ -235,9 +231,9 @@ test('the voucher serial and PIN are never read, so they cannot end up in an ema
 test('the email carries one-tap call and WhatsApp links, with the Ghana number converted', async () => {
   const { support, mails } = service({})
   await support.report(report)
-  assert.match(mails[0].html, /href="tel:0241234567"/)
-  assert.match(mails[0].html, /href="https:\/\/wa\.me\/233241234567\?text=/)
-  assert.match(mails[0].html, /Email them/)
+  assert.match(briefOf(mails).html, /href="tel:0241234567"/)
+  assert.match(briefOf(mails).html, /href="https:\/\/wa\.me\/233241234567\?text=/)
+  assert.match(briefOf(mails).html, /Email them/)
 })
 
 test('with no email address there is no "Email them" button', async () => {
@@ -249,7 +245,7 @@ test('with no email address there is no "Email them" button', async () => {
 test('it points at the order in the admin', async () => {
   const { support, mails } = service({ PUBLIC_APP_URL: 'https://app.example.com' })
   await support.report(report)
-  assert.match(mails[0].html, /https:\/\/app\.example\.com\/admin\/orders\?ref=JDC-884120384/)
+  assert.match(briefOf(mails).html, /https:\/\/app\.example\.com\/admin\/orders\?ref=JDC-884120384/)
 })
 
 test('the colour follows the kind: money problems are red, others are not', () => {
@@ -262,5 +258,44 @@ test('the colour follows the kind: money problems are red, others are not', () =
 test('a refund asked for on an order that did not fail says so', async () => {
   const { support, mails } = service({})
   await support.report({ ...report, kind: 'refund' })
-  assert.match(mails[0].text, /not marked failed/)
+  assert.match(briefOf(mails).text, /not marked failed/)
+})
+
+test('the ticket holds only what the customer said: nothing from our records, no buttons, no admin link', async () => {
+  const { support, mails } = service({ PUBLIC_APP_URL: 'https://app.example.com' })
+  await support.report({ ...report, kind: 'not_delivered', reference: delivered.reference, phone: delivered.buyerPhone })
+  const ticket = ticketOf(mails)
+  const everything = `${ticket.subject}\n${ticket.text}\n${ticket.html}`
+  for (const secret of [/Sold through/i, /Platform operator/i, /With the supplier/i, /Open this order/i, /\/admin\//, /Checked:/, /wa\.me/, /tel:/, /Signed in as/i, /Staff/i, /CHECK FIRST/i, /Placed/]) {
+    assert.doesNotMatch(everything, secret)
+  }
+  assert.match(ticket.text, /What you told us/)
+  assert.equal(ticket.to, 'support@jkbkdatahub.com')
+})
+
+test('the staff brief goes to staff only, never to the help desk, and has no Reply-To', async () => {
+  const { support, mails } = service({})
+  await support.report(report)
+  const brief = briefOf(mails)
+  assert.equal(brief.to, 'staff@example.com')
+  assert.equal('replyTo' in brief, false)
+  assert.equal(mails.length, 2)
+})
+
+test('the help desk address is never a brief recipient, and without recipients no brief is sent', async () => {
+  const a = service({ SUPPORT_BRIEF_TO: 'support@jkbkdatahub.com' })
+  await a.support.report(report)
+  assert.equal(a.mails.length, 1)
+  const b = service({ SUPPORT_BRIEF_TO: '' })
+  await b.support.report(report)
+  assert.equal(b.mails.length, 1)
+})
+
+test('a brief that cannot be sent does not fail the report', async () => {
+  const { support } = service({})
+  ;(support as unknown as { mailer: { send: (m: Mail) => Promise<unknown> } }).mailer.send = async (m: Mail) => {
+    if (m.subject.startsWith('[Staff brief]')) throw new Error('boom')
+    return { sent: true }
+  }
+  assert.deepEqual(await support.report(report), { sent: true })
 })
