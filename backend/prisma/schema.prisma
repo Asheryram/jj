@@ -221,6 +221,13 @@ model User {
   /// "Learn" checklist carries across a phone and a laptop.
   toursCompleted String[] @default([]) @map("tours_completed")
 
+  /// Admins only. On duty means new problem reports are routed to this person
+  /// (see `SupportService.nextOnDuty`).
+  supportOnDuty         Boolean   @default(false) @map("support_on_duty")
+  /// When this person was last handed a report. The one waiting longest goes
+  /// next, so reports take turns between everyone on duty.
+  supportLastAssignedAt DateTime? @map("support_last_assigned_at")
+
   /// Customers: spendable wallet. Agents: withdrawable earnings. One column,
   /// because a user holds exactly one role. Guarded by CHECK (balance >= 0).
   balance Int @default(0)
