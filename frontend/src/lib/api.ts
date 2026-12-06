@@ -1652,6 +1652,11 @@ export const api = {
     website?: string
   }) => request<{ sent: true }>('/support/report', { method: 'POST', body: input }),
 
+  /** Admins: whether the caller is taking support reports, and who is on duty. */
+  supportDuty: () => request<{ onDuty: boolean; team: { name: string }[] }>('/support/duty'),
+  setSupportDuty: (onDuty: boolean) =>
+    request<{ onDuty: boolean; team: { name: string }[] }>('/support/duty', { method: 'PUT', body: { onDuty } }),
+
   // Subscription: whether selling is paused (public), and the admin's full picture
   licenseStatus: () => request<PublicLicenseStatus>('/license/status', { auth: false }),
   licenseAdmin: () => request<AdminLicenseStatus>('/license/admin'),

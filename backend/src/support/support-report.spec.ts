@@ -31,11 +31,13 @@ const delivered: StoredOrder = {
   completedAt: new Date('2026-11-30T10:41:00Z'),
 }
 
+let tick = 0
 function service(
   env: Record<string, string | undefined>,
   sent = true,
   orders: Record<string, StoredOrder> = { [delivered.reference]: delivered },
   dbDown = false,
+  roster: { id: string; name: string; email: string; lastAt: number | null }[] = [],
 ) {
   const mails: Mail[] = []
   const selects: Record<string, unknown>[] = []
@@ -47,6 +49,15 @@ function service(
   } as unknown as MailerService
   const config = { get: (key: string) => ({ SUPPORT_BRIEF_TO: 'staff@example.com', ...env })[key] } as never
   const prisma = {
+    user: {
+      findFirst: async () =>
+        [...roster].sort((a, b) => (a.lastAt ?? -1) - (b.lastAt ?? -1) || a.name.localeCompare(b.name))[0] ?? null,
+      update: async (args: { where: { id: string } }) => {
+        const person = roster.find((p) => p.id === args.where.id)
+        if (person) person.lastAt = ++tick
+        return person
+      },
+    },
     order: {
       findUnique: async (args: { where: { reference: string }; select: Record<string, unknown> }) => {
         if (dbDown) throw new Error('connection refused')
@@ -298,4 +309,44 @@ test('a brief that cannot be sent does not fail the report', async () => {
     return { sent: true }
   }
   assert.deepEqual(await support.report(report), { sent: true })
+})
+
+test('reports take turns between the people on duty', async () => {
+  const roster = [
+    { id: 'a', name: 'Abena', email: 'abena@example.com', lastAt: null },
+    { id: 'k', name: 'Kofi', email: 'kofi@example.com', lastAt: null },
+    { id: 'y', name: 'Yaw', email: 'yaw@example.com', lastAt: null },
+  ]
+  const { support, mails } = service({}, true, undefined, false, roster)
+  for (let i = 0; i < 4; i++) await support.report(report)
+  assert.deepEqual(
+    mails.filter((m) => m.subject.startsWith('[Staff brief]')).map((m) => m.to),
+    ['abena@example.com', 'kofi@example.com', 'yaw@example.com', 'abena@example.com'],
+  )
+})
+
+test('the brief names who is handling it, and goes only to them', async () => {
+  const roster = [{ id: 'k', name: 'Kofi', email: 'kofi@example.com', lastAt: null }]
+  const { support, mails } = service({ SUPPORT_BRIEF_TO: 'fallback@example.com' }, true, undefined, false, roster)
+  await support.report(report)
+  const briefs = mails.filter((m) => m.subject.startsWith('[Staff brief]'))
+  assert.equal(briefs.length, 1)
+  assert.equal(briefs[0].to, 'kofi@example.com')
+  assert.match(briefs[0].text, /Handled by: Kofi/)
+})
+
+test('nobody on duty: the fallback list gets the brief', async () => {
+  const { support, mails } = service({ SUPPORT_BRIEF_TO: 'a@example.com, b@example.com' })
+  await support.report(report)
+  assert.deepEqual(
+    mails.filter((m) => m.subject.startsWith('[Staff brief]')).map((m) => m.to),
+    ['a@example.com', 'b@example.com'],
+  )
+})
+
+test('the ticket never says who is handling it', async () => {
+  const roster = [{ id: 'k', name: 'Kofi', email: 'kofi@example.com', lastAt: null }]
+  const { support, mails } = service({}, true, undefined, false, roster)
+  await support.report(report)
+  assert.doesNotMatch(ticketOf(mails).text + ticketOf(mails).html, /Kofi|Handled by/)
 })
