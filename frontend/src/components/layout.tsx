@@ -4,6 +4,7 @@ import { TourButton } from '../tours/LearnCard'
 import { LicenseBanner } from './license'
 import { BUSINESS } from '../lib/business'
 import StorageNotice from './StorageNotice'
+import { ReportProblemButton } from './ReportProblemButton'
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useStore, type Toast } from '../state/store'
@@ -904,6 +905,8 @@ export function AppShell() {
         )}
       </Modal>
 
+      {/* Staff run the support desk, they are not who it is for. */}
+      {session && !isAdmin(session.role) && <ReportProblemButton to="/support" aboveNav />}
       <ToastHost />
       <UndoBar />
       <ConnectionBar />
@@ -1167,6 +1170,7 @@ export function PublicShell() {
       </main>
       <PublicFooter />
       <StorageNotice />
+      <ReportProblemButton to={shopPath('/support')} />
       <ToastHost />
       <UndoBar />
       <ConnectionBar />
