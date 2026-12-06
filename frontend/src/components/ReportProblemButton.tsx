@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom'
-import { AlertIcon } from './icons'
+import { SupportIcon } from './icons'
 import { cn } from './ui'
 
 /**
@@ -13,7 +13,9 @@ import { cn } from './ui'
  * because the form is: it asks what the problem is about, and an agent has
  * their own kind in that list.
  *
- * Deliberately small: a 44px circle with an alert mark (not a question mark: the agent header already has a "?" that opens the guided tour), which is the least
+ * Deliberately small: a 44px circle with a headset, which people read as "support" (not a "?",
+ * which the agent header already uses for the guided tour, and not an alert
+ * mark, which reads as a warning), which is the least
  * a thumb can reliably hit. The words slide out on hover or keyboard focus
  * (they are always there for a screen reader). Wider than that and it starts
  * covering what people came to do.
@@ -52,7 +54,7 @@ export function ReportProblemButton({ to, aboveNav = false }: { to: string; abov
           : 'bottom-[calc(env(safe-area-inset-bottom,0px)_+_1rem)] sm:bottom-5 sm:right-5',
       )}
     >
-      <AlertIcon className="size-5 shrink-0" />
+      <SupportIcon className="size-5.5 shrink-0" />
       <span
         className={cn(
           'max-w-0 overflow-hidden whitespace-nowrap text-sm font-semibold opacity-0 transition-all duration-200',

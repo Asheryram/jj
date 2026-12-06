@@ -278,6 +278,21 @@ export const GlobeIcon = (p: IconProps) => (
   </Icon>
 )
 
+/**
+ * A headset: the shape people already read as "talk to support". The report
+ * button used to be an alert mark, which reads as a warning, and before that a
+ * question mark, which the agent tour already uses for "how does this work".
+ */
+export const SupportIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M4.5 12.5v-1a7.5 7.5 0 0 1 15 0v1" />
+    <rect x="3.5" y="12.5" width="3.5" height="6" rx="1.6" />
+    <rect x="17" y="12.5" width="3.5" height="6" rx="1.6" />
+    <path d="M19 18.5c0 1.7-1.4 2.5-3.4 2.5H13" />
+    <path d="M12.4 21h.01" strokeWidth={2.6} />
+  </Icon>
+)
+
 export const HelpIcon = (p: IconProps) => (
   <Icon {...p}>
     <circle cx="12" cy="12" r="9" />
