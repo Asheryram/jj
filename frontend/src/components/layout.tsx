@@ -4,6 +4,7 @@ import { TourButton } from '../tours/LearnCard'
 import { LicenseBanner } from './license'
 import { BUSINESS } from '../lib/business'
 import StorageNotice from './StorageNotice'
+import { ReportProblemButton } from './ReportProblemButton'
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useStore, type Toast } from '../state/store'
@@ -39,6 +40,7 @@ import {
   ClockIcon,
   GlobeIcon,
   HelpIcon,
+  SupportIcon,
   HomeIcon,
   LogoutIcon,
   MenuIcon,
@@ -904,6 +906,8 @@ export function AppShell() {
         )}
       </Modal>
 
+      {/* Staff run the support desk, they are not who it is for. */}
+      {session && !isAdmin(session.role) && <ReportProblemButton to="/support" aboveNav />}
       <ToastHost />
       <UndoBar />
       <ConnectionBar />
@@ -1135,7 +1139,7 @@ export function PublicShell() {
             <SearchIcon className="size-5" /> Track an order
           </Link>
           <Link to={shopPath('/support')} onClick={close} className={menuLink}>
-            <HelpIcon className="size-5" /> Report a problem
+            <SupportIcon className="size-5" /> Report a problem
           </Link>
         </nav>
         <div className="mt-4 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-700">
@@ -1167,6 +1171,7 @@ export function PublicShell() {
       </main>
       <PublicFooter />
       <StorageNotice />
+      <ReportProblemButton to={shopPath('/support')} />
       <ToastHost />
       <UndoBar />
       <ConnectionBar />

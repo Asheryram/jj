@@ -4,7 +4,7 @@ import { api, ApiError, type IssueKind } from '../lib/api'
 import { useStore } from '../state/store'
 import { useShopPath } from '../lib/shopPath'
 import { Button, Callout, Card, Field, Select, TextInput, Textarea } from '../components/ui'
-import { CheckIcon, HelpIcon } from '../components/icons'
+import { CheckIcon, SupportIcon } from '../components/icons'
 
 /**
  * What a client can pick from, in their words.
@@ -156,7 +156,7 @@ export default function Support() {
     <div className="mx-auto max-w-lg px-4 py-10 sm:py-14">
       <div className="text-center">
         <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300">
-          <HelpIcon className="size-6" />
+          <SupportIcon className="size-6" />
         </span>
         <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">Report a problem</h1>
         <p className="mx-auto mt-2 max-w-sm text-slate-500 dark:text-slate-400">
