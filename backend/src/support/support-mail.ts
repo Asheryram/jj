@@ -106,8 +106,8 @@ const STATUS: Record<OrderFacts['status'], { label: string; tone: Tone }> = {
  * everything with the message underneath, which left the reader to open the
  * admin and find the order before they could start.
  */
-export function supportMail(
-  inbox: string,
+export function supportBrief(
+  to: string,
   input: IssueReport,
   user?: AuthUser,
   context: SupportMailContext = {},
@@ -234,6 +234,62 @@ export function supportMail(
     email
       ? `Sent from the Report a problem form. Replying to this email writes to ${escape(email)}.`
       : 'Sent from the Report a problem form. They gave no email address, so call or text them rather than replying.',
+  )
+
+  // Staff only, so no Reply-To: an answer to this goes to staff, never to the customer.
+  return { to, subject: `[Staff brief] ${subject}`, text, html }
+}
+
+/**
+ * The email that becomes the help desk ticket.
+ *
+ * Written on the assumption that the customer will read all of it. Desk
+ * quotes the original message under every reply, so whatever is in here goes
+ * back to them: it holds only what they told us, and nothing we know about
+ * them or their order. The rest (order status, who sold it, call and WhatsApp
+ * buttons, the admin link, flags) is `supportBrief`, which goes to staff only.
+ */
+export function supportMail(inbox: string, input: IssueReport, user?: AuthUser, context: SupportMailContext = {}): Mail {
+  void user
+  void context
+  const kind = ISSUE_KINDS[input.kind]
+  const tone = KIND_TONE[input.kind]
+  const name = oneLine(input.name)
+  const email = input.email?.trim() || null
+  const reference = input.reference?.trim().toUpperCase() || null
+  const message = input.message.trim()
+  const subject = `[${kind.label}] ${reference ? `${reference}, ` : ''}${name} (${input.phone})`
+
+  const text = [
+    `${kind.label}${reference ? `, order ${reference}` : ''}`,
+    '',
+    'What you told us:',
+    message,
+    '',
+    `Name: ${name}`,
+    `Phone: ${spaced(input.phone)}`,
+    `Email: ${email ?? 'Not given'}`,
+  ].join('\n')
+
+  const row = (label: string, value: string) => `<tr>
+      <td style="padding:6px 14px 6px 0;color:#64748b;white-space:nowrap;vertical-align:top;font-size:13px">${escape(label)}</td>
+      <td style="padding:6px 0;color:#0f172a;font-weight:600;font-size:14px">${value}</td>
+    </tr>`
+
+  const html = wrap(
+    'JKBK DATA HUB',
+    'Your report',
+    `<p style="margin:0 0 16px"><span style="display:inline-block;background:${tone.bg};color:${tone.fg};border-radius:99px;padding:3px 11px;font-size:12px;font-weight:700">${escape(kind.label)}</span>${reference ? ` <span style="font-size:13px;color:#64748b;margin-left:6px">${escape(reference)}</span>` : ''}</p>
+     <div style="background:${tone.bg};border-left:4px solid ${tone.bar};border-radius:10px;padding:14px 16px;margin:0 0 18px">
+       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:.04em;color:${tone.fg}">WHAT YOU TOLD US</p>
+       <div style="font-size:15px;line-height:1.6;color:#0f172a;white-space:pre-wrap">${escape(message)}</div>
+     </div>
+     <table role="presentation" style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0">
+       ${row('Name', escape(name))}
+       ${row('Phone', escape(spaced(input.phone)))}
+       ${row('Email', email ? escape(email) : 'Not given')}
+     </table>`,
+    'Sent from the Report a problem form on JKBK DATA HUB.',
   )
 
   return { to: inbox, subject, text, html, ...(email ? { replyTo: email } : {}) }

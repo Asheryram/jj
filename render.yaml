@@ -97,6 +97,12 @@ services:
       # Defaults to support@jkbkdatahub.com.
       - key: SUPPORT_INBOX
         sync: false
+      # Who gets the staff brief for each report: order status, who sold it,
+      # call and WhatsApp buttons, admin link. Comma separated personal
+      # inboxes, never the help desk address (Desk quotes tickets back to
+      # customers). Unset means no brief is sent.
+      - key: SUPPORT_BRIEF_TO
+        sync: false
       # Powers the " Assistant " assistant (agent, admin, superadmin). A free
       # key from console.groq.com/keys works, no card, no daily cap the way
       # some other providers' free tiers have. Left unset, the feature
