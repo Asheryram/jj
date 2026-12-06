@@ -1,21 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import type { AuthUser } from '../common/auth'
-import { DomainError } from '../common/domain-errors'
-import { MailerService, type Mail } from '../mail/mailer.service'
-import { escape, wrap } from '../mail/templates'
-import { ISSUE_KINDS, type IssueKind } from './issue-kinds'
+import { appUrl } from '../common/app-links'
+import { DomainError, ValidationError } from '../common/domain-errors'
+import { MailerService } from '../mail/mailer.service'
+import { PrismaService } from '../prisma/prisma.service'
+import { ISSUE_KINDS } from './issue-kinds'
+import { samePhone, supportMail, type IssueReport, type OrderLookup } from './support-mail'
 
-export interface IssueReport {
-  kind: IssueKind
-  name: string
-  phone: string
-  email?: string
-  reference?: string
-  message: string
-  shop?: string
-  website?: string
-}
+export { supportMail, type IssueReport, type OrderFacts, type OrderLookup } from './support-mail'
 
 export const DEFAULT_SUPPORT_INBOX = 'support@jkbkdatahub.com'
 
@@ -35,6 +28,7 @@ export class SupportService {
   constructor(
     private readonly mailer: MailerService,
     private readonly config: ConfigService,
+    private readonly prisma: PrismaService,
   ) {}
 
   /** SUPPORT_INBOX overrides where reports go. */
@@ -53,7 +47,14 @@ export class SupportService {
       return { sent: true }
     }
 
-    const mail = supportMail(this.inbox, input, user)
+    const lookup = await this.verifiedOrder(input, user)
+    const mail = supportMail(this.inbox, input, user, {
+      lookup,
+      adminLink:
+        lookup.state === 'found'
+          ? appUrl(this.config, `/admin/orders?ref=${encodeURIComponent(lookup.order.reference)}`)
+          : undefined,
+    })
     const result = await this.mailer.send(mail)
 
     /**
@@ -74,73 +75,76 @@ export class SupportService {
     this.log.log(`support report (${input.kind}) from ${input.phone} sent to ${this.inbox}`)
     return { sent: true }
   }
-}
 
-/**
- * The email itself. Exported and pure so it can be tested without a server.
- *
- * The subject leads with the kind in brackets, then whatever identifies the
- * case, so the inbox reads as a sorted list before anything is opened:
- * "[Not delivered] JDC-884120384, Ama Mensah (0241234567)".
- */
-export function supportMail(inbox: string, input: IssueReport, user?: AuthUser): Mail {
-  const kind = ISSUE_KINDS[input.kind]
-  const name = oneLine(input.name)
-  const email = input.email?.trim() || null
-  const reference = input.reference?.trim().toUpperCase() || null
-  const message = input.message.trim()
+  /**
+   * The order the client named, checked against who is reporting it, or a
+   * refusal. Nothing is emailed for a reference that does not check out.
+   *
+   * The rule is the Track page's: the reference together with the buyer's
+   * number, or the number the bundle was sent to, compared on the last nine
+   * digits. A signed-in agent may also report an order they sold, and an
+   * account an order it bought, because their number is rarely the buyer's.
+   *
+   * One message for "no such order" and "not your order", on purpose. Telling
+   * them apart would let anyone with a guessed reference confirm it is real.
+   * Order details are never sent back to the caller, only used for the email.
+   *
+   * Only what support needs is read, never the voucher serial or PIN.
+   */
+  private async verifiedOrder(input: IssueReport, user?: AuthUser): Promise<OrderLookup> {
+    const ref = input.reference?.trim().toUpperCase()
+    if (!ref) {
+      if (ISSUE_KINDS[input.kind].orderRequired) {
+        throw new ValidationError('We need the order reference to look into this. It is on your receipt.')
+      }
+      return { state: 'none' }
+    }
 
-  const rows: [string, string][] = [
-    ['Problem', kind.label],
-    ['Name', name],
-    ['Phone', input.phone],
-    ['Email', email ?? 'Not given, reach them by phone'],
-  ]
-  if (reference) rows.push(['Order reference', reference])
-  if (input.shop) rows.push(['Shop they were in', input.shop])
-  // From the sign-in token, not typed into the form, so it can be relied on.
-  rows.push([
-    'Signed in as',
-    user ? `${user.name} (${user.role}, code ${user.referralCode}, ${user.phone})` : 'Not signed in (guest)',
-  ])
+    let order
+    try {
+      order = await this.prisma.order.findUnique({
+        where: { reference: ref },
+        select: {
+          reference: true,
+          productName: true,
+          network: true,
+          recipient: true,
+          salePrice: true,
+          status: true,
+          refunded: true,
+          buyerPhone: true,
+          buyerUserId: true,
+          soldByCode: true,
+          soldByAgentName: true,
+          createdAt: true,
+          completedAt: true,
+        },
+      })
+    } catch (error) {
+      // Fail closed. An email naming an order nobody could check is what this
+      // exists to prevent, and a retry in a minute costs the client little.
+      this.log.warn(`support report: could not check ${ref}: ${String((error as Error)?.message ?? error)}`)
+      throw new DomainError('SUPPORT_CHECK_FAILED', 'We could not check that order just now. Please try again in a few minutes.', 503)
+    }
 
-  const subject = `[${kind.label}] ${reference ? `${reference}, ` : ''}${name} (${input.phone})`
+    const verifiedBy =
+      order && (samePhone(input.phone, order.buyerPhone) || samePhone(input.phone, order.recipient))
+        ? ('phone' as const)
+        : order && user?.referralCode && order.soldByCode === user.referralCode
+          ? ('seller' as const)
+          : order && user?.id && order.buyerUserId === user.id
+            ? ('account' as const)
+            : null
 
-  const text = [
-    ...rows.map(([label, value]) => `${label}: ${value}`),
-    '',
-    'What happened:',
-    message,
-    '',
-    email
-      ? `Replying to this email writes to ${email}.`
-      : 'They gave no email address, so a reply to this email reaches nobody. Call or text them.',
-  ].join('\n')
+    if (!order || !verifiedBy) {
+      throw new DomainError(
+        'ORDER_NOT_MATCHED',
+        'We could not match that reference to this phone number. Check the reference on your receipt, and use the number you bought with or the number the bundle was sent to. ' +
+          `Still stuck? Email ${this.inbox}.`,
+        404,
+      )
+    }
 
-  const table = rows
-    .map(
-      ([label, value]) => `<tr>
-        <td style="padding:7px 12px 7px 0;border-top:1px solid #e2e8f0;color:#64748b;white-space:nowrap;vertical-align:top">${escape(label)}</td>
-        <td style="padding:7px 0;border-top:1px solid #e2e8f0;color:#0f172a;font-weight:600">${escape(value)}</td>
-      </tr>`,
-    )
-    .join('')
-
-  const html = wrap(
-    'JKBK DATA HUB',
-    `${kind.label}: a client reported a problem`,
-    `<table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.5;margin:0 0 18px">${table}</table>
-     <p style="margin:0 0 6px;font-size:13px;color:#64748b">What happened</p>
-     <div style="background:#f8fafc;border-radius:10px;padding:14px;font-size:14px;line-height:1.6;color:#1e293b;white-space:pre-wrap">${escape(message)}</div>`,
-    email
-      ? `Sent from the Report a problem form. Replying to this email writes to ${escape(email)}.`
-      : 'Sent from the Report a problem form. They gave no email address, so call or text them rather than replying.',
-  )
-
-  return { to: inbox, subject, text, html, ...(email ? { replyTo: email } : {}) }
-}
-
-/** A name ends up in the subject line, where a line break would start a new header. */
-function oneLine(value: string): string {
-  return value.replace(/\s+/g, ' ').trim()
+    return { state: 'found', order, verifiedBy }
+  }
 }

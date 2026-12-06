@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { MailerService, type Mail } from '../mail/mailer.service'
-import { SupportService, supportMail, type IssueReport } from './support.service'
+import type { PrismaService } from '../prisma/prisma.service'
+import { SupportService, supportMail, type IssueReport, type OrderFacts } from './support.service'
 
 const report: IssueReport = {
   kind: 'not_delivered',
@@ -12,8 +13,32 @@ const report: IssueReport = {
   message: 'I paid for 5GB an hour ago and nothing has arrived.',
 }
 
-function service(env: Record<string, string | undefined>, sent = true) {
+type StoredOrder = OrderFacts & { buyerUserId: string | null; soldByCode: string | null }
+
+const delivered: StoredOrder = {
+  reference: 'JDC-884120384',
+  productName: 'MTN 5GB',
+  network: 'MTN',
+  recipient: '0241234567',
+  salePrice: 2162,
+  status: 'completed',
+  refunded: false,
+  buyerPhone: '0241234567',
+  buyerUserId: null,
+  soldByCode: 'KWAME77',
+  soldByAgentName: 'Kwame',
+  createdAt: new Date('2026-11-30T10:27:00Z'),
+  completedAt: new Date('2026-11-30T10:41:00Z'),
+}
+
+function service(
+  env: Record<string, string | undefined>,
+  sent = true,
+  orders: Record<string, StoredOrder> = { [delivered.reference]: delivered },
+  dbDown = false,
+) {
   const mails: Mail[] = []
+  const selects: Record<string, unknown>[] = []
   const mailer = {
     send: async (mail: Mail) => {
       mails.push(mail)
@@ -21,7 +46,16 @@ function service(env: Record<string, string | undefined>, sent = true) {
     },
   } as unknown as MailerService
   const config = { get: (key: string) => env[key] } as never
-  return { support: new SupportService(mailer, config), mails }
+  const prisma = {
+    order: {
+      findUnique: async (args: { where: { reference: string }; select: Record<string, unknown> }) => {
+        if (dbDown) throw new Error('connection refused')
+        selects.push(args.select)
+        return orders[args.where.reference] ?? null
+      },
+    },
+  } as unknown as PrismaService
+  return { support: new SupportService(mailer, config, prisma), mails, selects }
 }
 
 test('a report goes to the support inbox, kind first in the subject', async () => {
@@ -96,4 +130,137 @@ test('the per-message Reply-To wins over the default support one', async () => {
   }
   assert.equal(body.reply_to, 'ama@example.com')
   assert.deepEqual(body.to, ['support@jkbkdatahub.com'])
+})
+
+
+// ── Verification: nothing is emailed for a reference that does not check out ──
+
+test('a reference with the buyer\'s number goes through, and the email says it was checked', async () => {
+  const { support, mails } = service({})
+  await support.report(report)
+  assert.equal(mails.length, 1)
+  assert.match(mails[0].text, /Checked: the reference and the number they gave match this order/)
+  assert.match(mails[0].text, /Bundle: MTN 5GB/)
+  assert.match(mails[0].text, /Status: Delivered/)
+  assert.match(mails[0].text, /Paid: GHS 21.62/)
+})
+
+test('the number the bundle was sent to also counts, in any format', async () => {
+  const { support, mails } = service({}, true, {
+    [delivered.reference]: { ...delivered, buyerPhone: '0200000000', recipient: '233241234567' },
+  })
+  await support.report(report)
+  assert.equal(mails.length, 1)
+  assert.match(mails[0].text, /not the buyer's/)
+})
+
+test('a reference that does not exist is refused, and nothing is sent', async () => {
+  const { support, mails } = service({})
+  await assert.rejects(support.report({ ...report, reference: 'JDC-000000000' }), /could not match that reference/)
+  assert.equal(mails.length, 0)
+})
+
+test('a real reference with somebody else\'s number is refused with the same words', async () => {
+  const { support, mails } = service({})
+  const wrongNumber = support.report({ ...report, phone: '0509999999' })
+  await assert.rejects(wrongNumber, (error: Error & { code?: string; status?: number }) => {
+    assert.equal(error.code, 'ORDER_NOT_MATCHED')
+    assert.equal(error.status, 404)
+    return true
+  })
+  const noSuchOrder = await support.report({ ...report, reference: 'JDC-000000000' }).catch((e: Error) => e)
+  const wrongPair = await support.report({ ...report, phone: '0509999999' }).catch((e: Error) => e)
+  // Telling these apart would confirm which references are real.
+  assert.equal((noSuchOrder as Error).message, (wrongPair as Error).message)
+  assert.equal(mails.length, 0)
+})
+
+test('an agent can report an order they sold, even though the buyer is someone else', async () => {
+  const { support, mails } = service({})
+  await support.report(
+    { ...report, phone: '0200000000' },
+    { id: 'u1', role: 'agent', referralCode: 'KWAME77', phone: '0200000000', name: 'Kwame' },
+  )
+  assert.equal(mails.length, 1)
+  assert.match(mails[0].text, /reported by the agent who sold this order/)
+})
+
+test('another agent cannot report that order', async () => {
+  const { support, mails } = service({})
+  await assert.rejects(
+    support.report(
+      { ...report, phone: '0200000000' },
+      { id: 'u2', role: 'agent', referralCode: 'OTHER99', phone: '0200000000', name: 'Esi' },
+    ),
+    /could not match that reference/,
+  )
+  assert.equal(mails.length, 0)
+})
+
+test('a problem about an order needs the reference, even when the form is bypassed', async () => {
+  const { support, mails } = service({})
+  await assert.rejects(support.report({ ...report, reference: undefined }), /need the order reference/)
+  assert.equal(mails.length, 0)
+})
+
+test('a payment problem may be reported without a reference, and the email says nothing was checked', async () => {
+  const { support, mails } = service({})
+  await support.report({ ...report, kind: 'payment', reference: undefined })
+  assert.equal(mails.length, 1)
+  assert.match(mails[0].text, /nothing here has been checked against an order/)
+})
+
+test('an account problem needs no reference and carries no order warning', async () => {
+  const { support, mails } = service({})
+  await support.report({ ...report, kind: 'account', reference: undefined })
+  assert.equal(mails.length, 1)
+  assert.equal(/checked against an order/.test(mails[0].text), false)
+})
+
+test('if the order cannot be checked, the report is refused rather than sent unchecked', async () => {
+  const { support, mails } = service({}, true, {}, true)
+  await assert.rejects(support.report(report), /could not check that order/)
+  assert.equal(mails.length, 0)
+})
+
+test('the voucher serial and PIN are never read, so they cannot end up in an email', async () => {
+  const { support, selects } = service({})
+  await support.report(report)
+  assert.equal('voucherPin' in selects[0], false)
+  assert.equal('voucherSerial' in selects[0], false)
+})
+
+// ── What the email says ──
+
+test('the email carries one-tap call and WhatsApp links, with the Ghana number converted', async () => {
+  const { support, mails } = service({})
+  await support.report(report)
+  assert.match(mails[0].html, /href="tel:0241234567"/)
+  assert.match(mails[0].html, /href="https:\/\/wa\.me\/233241234567\?text=/)
+  assert.match(mails[0].html, /Email them/)
+})
+
+test('with no email address there is no "Email them" button', async () => {
+  const { support, mails } = service({})
+  await support.report({ ...report, email: undefined })
+  assert.equal(/Email them/.test(mails[0].html), false)
+})
+
+test('it points at the order in the admin', async () => {
+  const { support, mails } = service({ PUBLIC_APP_URL: 'https://app.example.com' })
+  await support.report(report)
+  assert.match(mails[0].html, /https:\/\/app\.example\.com\/admin\/orders\?ref=JDC-884120384/)
+})
+
+test('the colour follows the kind: money problems are red, others are not', () => {
+  const money = supportMail('s@x.com', report)
+  const other = supportMail('s@x.com', { ...report, kind: 'account', reference: undefined })
+  assert.match(money.html, /#ef4444/)
+  assert.equal(/#ef4444/.test(other.html), false)
+})
+
+test('a refund asked for on an order that did not fail says so', async () => {
+  const { support, mails } = service({})
+  await support.report({ ...report, kind: 'refund' })
+  assert.match(mails[0].text, /not marked failed/)
 })

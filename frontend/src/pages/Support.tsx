@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, ApiError, type IssueKind } from '../lib/api'
 import { useStore } from '../state/store'
@@ -115,6 +115,37 @@ export default function Support() {
   const chosen = KINDS.find((k) => k.value === kind)
   const clear = (field: keyof Errors) => setErrors((current) => ({ ...current, [field]: undefined }))
 
+  /**
+   * An early look at whether the reference and number go together, so a typo
+   * shows while the person is still on the form instead of after "Send".
+   *
+   * Advisory only, and only for somebody not signed in: it asks the same
+   * public question the Track page does. A signed-in agent may report an order
+   * they sold under a different number, which this would wrongly call a
+   * mismatch, and the server makes the real decision when the report is sent.
+   */
+  const [check, setCheck] = useState<
+    { state: 'idle' } | { state: 'checking' } | { state: 'found'; text: string } | { state: 'unmatched' }
+  >({ state: 'idle' })
+  const checkSeq = useRef(0)
+  const resetCheck = () => {
+    checkSeq.current += 1
+    setCheck({ state: 'idle' })
+  }
+  const checkOrder = async () => {
+    const ref = reference.trim()
+    const digits = phone.replace(/\D/g, '')
+    if (session || !chosen?.order || !/^[A-Za-z0-9-]{4,40}$/.test(ref) || !/^0\d{9}$/.test(digits)) return
+    const mine = ++checkSeq.current
+    setCheck({ state: 'checking' })
+    try {
+      const order = await api.trackOrder(ref, digits)
+      if (mine === checkSeq.current) setCheck({ state: 'found', text: `${order.productName}, sent to ${order.recipient}` })
+    } catch {
+      if (mine === checkSeq.current) setCheck({ state: 'unmatched' })
+    }
+  }
+
   const submit = async () => {
     const digits = phone.replace(/\D/g, '')
     const found: Errors = {}
@@ -146,7 +177,18 @@ export default function Support() {
       })
       setSentTo({ email: email.trim() || null, phone: digits })
     } catch (caught) {
-      setFailure(caught instanceof ApiError ? caught.message : 'We could not send your report. Please try again.')
+      if (caught instanceof ApiError && caught.code === 'ORDER_NOT_MATCHED') {
+        // About the reference, so it goes on the reference, not in a banner.
+        setErrors({
+          reference:
+            chosen.order === 'optional'
+              ? `${caught.message} If this is not about an order, you can leave the reference empty.`
+              : caught.message,
+        })
+        setCheck({ state: 'unmatched' })
+      } else {
+        setFailure(caught instanceof ApiError ? caught.message : 'We could not send your report. Please try again.')
+      }
     } finally {
       setBusy(false)
     }
@@ -205,6 +247,7 @@ export default function Support() {
                 onChange={(event) => {
                   setKind(event.target.value as IssueKind | '')
                   setErrors({})
+                  resetCheck()
                 }}
               >
                 <option value="" disabled>
@@ -232,10 +275,30 @@ export default function Support() {
                   onChange={(event) => {
                     setReference(event.target.value.toUpperCase())
                     clear('reference')
+                    resetCheck()
                   }}
+                  onBlur={() => void checkOrder()}
                   className="font-mono tracking-wide uppercase"
                 />
               </Field>
+            )}
+
+            {chosen?.order && check.state !== 'idle' && !errors.reference && (
+              <p
+                role="status"
+                className={
+                  check.state === 'found'
+                    ? 'text-sm font-semibold text-emerald-700 dark:text-emerald-400'
+                    : check.state === 'unmatched'
+                      ? 'text-sm font-semibold text-amber-700 dark:text-amber-400'
+                      : 'text-sm text-slate-500 dark:text-slate-400'
+                }
+              >
+                {check.state === 'checking' && 'Checking your order…'}
+                {check.state === 'found' && `✓ Found your order: ${check.text}`}
+                {check.state === 'unmatched' &&
+                  'We cannot match this reference to that phone number. Check the reference on your receipt, and use the number you bought with.'}
+              </p>
             )}
 
             <Field
@@ -286,7 +349,9 @@ export default function Support() {
                 onChange={(event) => {
                   setPhone(event.target.value)
                   clear('phone')
+                  resetCheck()
                 }}
+                onBlur={() => void checkOrder()}
               />
             </Field>
 

@@ -12,14 +12,15 @@
  * the same keys.
  */
 export const ISSUE_KINDS = {
-  not_delivered: { label: 'Not delivered', aboutAnOrder: true },
-  payment: { label: 'Payment problem', aboutAnOrder: true },
-  wrong_number: { label: 'Wrong number', aboutAnOrder: true },
-  refund: { label: 'Refund', aboutAnOrder: true },
-  checker: { label: 'Result checker', aboutAnOrder: true },
-  account: { label: 'Account or login', aboutAnOrder: false },
-  agent: { label: 'Agent earnings or withdrawal', aboutAnOrder: false },
-  other: { label: 'Other', aboutAnOrder: false },
+  not_delivered: { label: 'Not delivered', aboutAnOrder: true, orderRequired: true },
+  // A failed payment may never have become an order, so a reference is welcome, not demanded.
+  payment: { label: 'Payment problem', aboutAnOrder: true, orderRequired: false },
+  wrong_number: { label: 'Wrong number', aboutAnOrder: true, orderRequired: true },
+  refund: { label: 'Refund', aboutAnOrder: true, orderRequired: true },
+  checker: { label: 'Result checker', aboutAnOrder: true, orderRequired: true },
+  account: { label: 'Account or login', aboutAnOrder: false, orderRequired: false },
+  agent: { label: 'Agent earnings or withdrawal', aboutAnOrder: false, orderRequired: false },
+  other: { label: 'Other', aboutAnOrder: false, orderRequired: false },
 } as const
 
 export type IssueKind = keyof typeof ISSUE_KINDS
