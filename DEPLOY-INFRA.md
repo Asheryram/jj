@@ -10,21 +10,19 @@ environment.
 1. **Add the project:** name `jkbk` (the `name:` in `infra.yml`), repo `Asheryram/jj`.
 2. **Choose what deploys** (project → Settings → What deploys). Start with pull request previews only, and maybe
    `develop`. Move production here only after previews have run well for a while: production takes live payments.
-3. **Set variables** (project → Variables). A deploy waits, with the missing names shown, until the required ones exist.
+3. **Set the secrets** (project → Variables). A deploy waits, with the missing names shown, until the required ones
+   exist. Paste them in one go with "Paste several", one `NAME=value` per line:
 
    | Variable | Previews | develop / staging | prod |
    |---|---|---|---|
    | `JWT_SECRET` | random, 32+ characters | random, 32+ characters | its own random, 32+ characters |
    | `SUPERADMIN_EMAIL` | your address | your address | the operator's address |
    | `PAYSTACK_SECRET_KEY` | a **test** key | a **test** key | the live key |
-   | `NODE_ENV` | `production` | `production` | `production` |
-   | `JWT_EXPIRES_IN` | `24h` | `24h` | `12h` |
-   | `FULFILMENT_DELAY_MS` | `2600` | develop `2600`, staging `0` | `0` |
-   | `DATAHUB_LIVE`, `GMPL_LIVE` | `false` | `false` | `true` |
-   | `TZ` | `UTC` | `UTC` | `UTC` |
 
-   These used to live in `.infradeploy/env/*.env`; Shiplet does not read those files, so they were removed. Keep
-   `DATAHUB_LIVE` and `GMPL_LIVE` false outside production: true buys real data bundles.
+   Everything that isn't secret is already in the repo, one `NAME=value` per line, in `.infradeploy/env/`:
+   `common.env` for every environment, `<environment>.api.env` for the API in that environment (`NODE_ENV`,
+   `JWT_EXPIRES_IN`, `FULFILMENT_DELAY_MS`, `DATAHUB_LIVE`, `GMPL_LIVE`). Shiplet reads them on every deploy; a value set
+   in the dashboard wins over the file. Never put a secret in these files: they're in git.
 4. **Databases:** every pull request gets its own `DATABASE_URL` and `ANALYTICS_DATABASE_URL` automatically. For
    develop, staging and prod, create them in project → Databases. The API's entrypoint applies the Prisma migrations
    and SQL constraints before it serves traffic.
