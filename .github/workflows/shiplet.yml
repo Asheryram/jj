@@ -1,0 +1,26 @@
+# Shiplet: a preview for every pull request, a deploy for every tracked branch. You never need to edit this file:
+# what deploys is chosen in Shiplet (project → Settings → What deploys); the services come from .infradeploy/infra.yml.
+name: shiplet
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  push:
+    branches: ["**"]                # every push asks Shiplet first; untracked branches skip in seconds
+  workflow_dispatch:
+
+concurrency:
+  group: shiplet-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+
+permissions:
+  contents: read
+  packages: write                   # push your image to GitHub's registry
+  id-token: write                   # prove to Shiplet which repo is asking (no secrets needed)
+  pull-requests: write              # comment the preview link on the PR
+
+jobs:
+  shiplet:
+    uses: Asheryram/infra_template_multideployment/.github/workflows/shiplet.yml@saas
+    with:
+      control-plane: https://shiplet.yramz.site
