@@ -1,57 +1,44 @@
-# Deploying to the AmaliTech infra server
+# Deploying with Shiplet
 
-This repository deploys as **two independent services**: the Vite frontend (`web`) and the NestJS API (`api`), built from
-`frontend/` and `backend/`. Everything the platform needs to know is in **`.infradeploy/infra.yml`** (the older
-`.deploy/manifest.env` and `.deploy/compose.extra.yml` are gone). The frontend uses runtime configuration to call the matching
-environment's API, so the same image works for production, staging, develop and pull-request previews.
+This repository deploys as **two services**: the Vite frontend (`web`) and the NestJS API (`api`), built from `frontend/`
+and `backend/`. Shiplet reads `.infradeploy/infra.yml`; `.github/workflows/shiplet.yml` builds both images and asks Shiplet
+to deploy them. The frontend gets the matching environment's API address at start-up, so one image serves every
+environment.
 
-## One-time setup
+## One-time setup (in https://shiplet.yramz.site)
 
-1. **Register the repository** (the name must equal `name:` in `infra.yml`; a token is recommended, a private repo needs one):
+1. **Add the project:** name `jkbk` (the `name:` in `infra.yml`), repo `Asheryram/jj`.
+2. **Choose what deploys** (project → Settings → What deploys). Start with pull request previews only, and maybe
+   `develop`. Move production here only after previews have run well for a while: production takes live payments.
+3. **Set the secrets** (project → Variables). A deploy waits, with the missing names shown, until the required ones
+   exist. Paste them in one go with "Paste several", one `NAME=value` per line:
 
-   ```bash
-   sudo -u deploy infra project add jkbk --repo Asheryram/jj --gh-token <token>
-   ```
+   | Variable | Previews | develop / staging | prod |
+   |---|---|---|---|
+   | `JWT_SECRET` | random, 32+ characters | random, 32+ characters | its own random, 32+ characters |
+   | `SUPERADMIN_EMAIL` | your address | your address | the operator's address |
+   | `PAYSTACK_SECRET_KEY` | a **test** key | a **test** key | the live key |
 
-   In the console (Access) assign the project to its organization. For deploys from GitHub Actions (instead of the
-   server-side watcher) store the printed `INFRA_WEBHOOK_URL` and `INFRA_WEBHOOK_SECRET` as repository Actions secrets,
-   and allow reusable workflows from `Asheryram/jj` in the infra repository (Settings → Actions → General → Access).
-2. **Create the two databases** for each environment: console → open the environment → **Databases → Create database**
-   (`DATABASE_URL` and `ANALYTICS_DATABASE_URL`). They are separate databases on the platform's Postgres, created on
-   demand per environment (this replaces the old `analytics-db` sidecar container). The API entrypoint applies the Prisma
-   migrations and SQL constraints before it serves traffic, so there is no `migrate:` step. `DIRECT_URL` (Prisma's direct
-   connection) defaults to `DATABASE_URL`; set it explicitly only for a database behind a connection pooler.
-3. **Set these variables per environment** in the console (Variables → jkbk). A deploy is held ("blocked", with the
-   missing names shown) until they exist:
-   - `JWT_SECRET`: unique random secret, at least 32 characters.
-   - `SUPERADMIN_EMAIL`: the operator who receives the first setup link.
-   - `PAYSTACK_SECRET_KEY`: a live key in production. The API deliberately refuses to start there with a test key.
-4. For real fulfillment configure the production DataHub/GMPL provider credentials and live-mode flags, and either Resend or
-   SMTP for setup, password-reset and invitation emails.
+   Everything that isn't secret is already in the repo, one `NAME=value` per line, in `.infradeploy/env/`:
+   `common.env` for every environment, `<environment>.api.env` for the API in that environment (`NODE_ENV`,
+   `JWT_EXPIRES_IN`, `FULFILMENT_DELAY_MS`, `DATAHUB_LIVE`, `GMPL_LIVE`). Shiplet reads them on every deploy; a value set
+   in the dashboard wins over the file. Never put a secret in these files: they're in git.
+4. **Databases:** every pull request gets its own `DATABASE_URL` and `ANALYTICS_DATABASE_URL` automatically. For
+   develop, staging and prod, create them in project → Databases. The API's entrypoint applies the Prisma migrations
+   and SQL constraints before it serves traffic.
 
-`PUBLIC_APP_URL` and `CORS_ORIGINS` default to the frontend's URL for the current environment, and the frontend's `/env.js`
-derives the matching API URL, from the injected app/environment/domain values. Set `API_URL`, `PUBLIC_APP_URL` or
-`CORS_ORIGINS` explicitly where the platform is reached on a non-standard port (local testing) or with custom domains.
-
-## Deploy
-
-Push to `develop`, `staging` or `main` to deploy to the matching environment. Open or update a pull request to create its
-`pr-<number>` preview; closing it destroys the preview and its databases (at most 3 previews at once). Previews require a
-sign-in; the API's previews stay open because the preview page calls the API directly from the browser. Production deploys
-from `main`: add required reviewers on the "prod" GitHub Environment if it needs approval.
+## Addresses
 
 | Environment | Frontend | API |
 | --- | --- | --- |
-| Production | `https://jkbk.<domain>` | `https://api-jkbk.<domain>` |
-| Develop | `https://jkbk-develop.<domain>` | `https://api-jkbk-develop.<domain>` |
-| Staging | `https://jkbk-staging.<domain>` | `https://api-jkbk-staging.<domain>` |
-| Preview | `https://jkbk-pr-<number>.<domain>` | `https://api-jkbk-pr-<number>.<domain>` |
+| Production | `https://jkbk.apps.yramz.site` | `https://api-jkbk.apps.yramz.site` |
+| Develop | `https://jkbk-develop.apps.yramz.site` | `https://api-jkbk-develop.apps.yramz.site` |
+| Staging | `https://jkbk-staging.apps.yramz.site` | `https://api-jkbk-staging.apps.yramz.site` |
+| Preview | `https://jkbk-pr-<number>.apps.yramz.site` | `https://api-jkbk-pr-<number>.apps.yramz.site` |
 
-Never point preview or staging at production data. Back up the production databases (`infra db dump`) before accepting live
-payments.
+Previews need a sign-in (who may open them is set in Shiplet → Access); the API's previews stay open, because the
+preview page calls the API from the browser. At most 3 previews run at once; closing a pull request removes its preview
+and its databases.
 
-## Images
-
-`infra.yml` uses local image names (`local/jkbk-web`, `local/jkbk-api`) so a server builds them itself from
-the commit. For a server that pulls from GitHub's registry, change them to `ghcr.io/asheryram/jj-web` and
-`ghcr.io/asheryram/jj-api` (and make sure Actions may publish those packages and the host can pull them).
+For real fulfilment in production, configure the DataHub/GMPL credentials and either Resend or SMTP for emails. Back up
+the production databases before accepting live payments here.
