@@ -42,8 +42,7 @@ services:
 # The API image's entrypoint applies the Prisma migrations and SQL constraints itself before it serves traffic,
 # so there is deliberately no `migrate:` block here (it would run them a second time).
 
-# max_previews_per_app: 3   # back on once the server runs the agent with the first-preview fix (sudo infra-agent-update);
-#                            # until then the server's overall preview limit applies
+max_previews_per_app: 3
 
 environments:
   preview:
