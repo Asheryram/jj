@@ -44,15 +44,26 @@ type Filter = 'pending' | 'all'
  * and each gets its own action.
  */
 export default function DomainRequests() {
+  const { session } = useStore()
+  // Approving a domain is the superadmin's call; an admin only sets the price.
+  const isSuperadmin = session?.role === 'superadmin'
   return (
     <div>
       <PageHead
-        title="Custom domains"
-        subtitle="Domains agents have asked to point at their own shop."
+        title={isSuperadmin ? 'Custom domains' : 'Domain pricing'}
+        subtitle={
+          isSuperadmin
+            ? 'Domains agents have asked to point at their own shop.'
+            : 'What an agent pays for a subdomain or a domain of their own.'
+        }
       />
       <DomainPricingCard />
-      <ActionLegend />
-      <DomainQueue />
+      {isSuperadmin && (
+        <>
+          <ActionLegend />
+          <DomainQueue />
+        </>
+      )}
     </div>
   )
 }
