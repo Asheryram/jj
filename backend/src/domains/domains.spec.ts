@@ -1,0 +1,559 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { ConflictError, ValidationError } from '../common/domain-errors'
+import type { CheckResult } from './domain-checks'
+import { DomainsService } from './domains.service'
+import { DomainRenewalsService } from './domain-renewals.service'
+
+type Row = {
+  id: string
+  userId: string
+  domain: string
+  mode: 'subdomain' | 'custom'
+  allowed: boolean
+  active: boolean
+  requestedAt: Date
+  reviewedAt: Date | null
+  reviewedBy: string | null
+  reason: string | null
+  billingInterval: 'monthly' | 'yearly'
+  priceAmount: number
+  nextRenewalAt: Date | null
+  graceEndsAt: Date | null
+  verifyToken: string | null
+  verifiedAt: Date | null
+  lastCheckedAt: Date | null
+  checkNote: string | null
+  servingAt: Date | null
+  downSince: Date | null
+  suspendedAt: Date | null
+}
+
+const HOUR = 3_600_000
+let seq = 0
+
+function row(over: Partial<Row> = {}): Row {
+  seq += 1
+  return {
+    id: `d${seq}`,
+    userId: `u${seq}`,
+    domain: `shop${seq}.com`,
+    mode: 'custom',
+    allowed: false,
+    active: false,
+    requestedAt: new Date(),
+    reviewedAt: null,
+    reviewedBy: null,
+    reason: null,
+    billingInterval: 'monthly',
+    priceAmount: 1000,
+    nextRenewalAt: null,
+    graceEndsAt: null,
+    verifyToken: `jkbk-verify=tok${seq}`,
+    verifiedAt: null,
+    lastCheckedAt: null,
+    checkNote: null,
+    servingAt: null,
+    downSince: null,
+    suspendedAt: null,
+    ...over,
+  }
+}
+
+const sameValue = (a: unknown, b: unknown) =>
+  a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : (a ?? null) === (b ?? null)
+
+function matches(r: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  return Object.entries(where).every(([key, want]) => {
+    const have = r[key]
+    if (want && typeof want === 'object' && !(want instanceof Date)) {
+      const op = want as { not?: unknown; lte?: Date; gte?: Date }
+      if ('not' in op) return !sameValue(have, op.not)
+      if (op.lte) return have instanceof Date && have.getTime() <= op.lte.getTime()
+      if (op.gte) return have instanceof Date && have.getTime() >= op.gte.getTime()
+    }
+    return sameValue(have, want)
+  })
+}
+
+interface World {
+  rows: Row[]
+  balances: Record<string, number>
+  pricing: Record<string, { priceAmount: number; priceSetAt: Date | null }>
+  renewals: { domainId: string; status: string; amount: number; createdAt: Date }[]
+  earnings: number
+  roles: Record<string, { role: string; status: string; name: string; email: string }>
+}
+
+function build(world: World, checks: { ownership?: () => CheckResult | Promise<CheckResult>; serving?: () => CheckResult | Promise<CheckResult> } = {}, env: Record<string, string> = {}) {
+  // Always a copy, like a real read: a row read a moment ago must not change
+  // under the reader's feet just because someone else wrote it since.
+  const withUser = (r: Row | undefined, include: unknown) =>
+    r
+      ? {
+          ...r,
+          ...(include
+            ? { user: { referralCode: 'CODE', ...(world.roles[r.userId] ?? { role: 'agent', status: 'active', name: 'A', email: 'a@x.com' }) } }
+            : {}),
+        }
+      : r
+
+  const customDomain = {
+    findUnique: async ({ where, include, select }: { where: Partial<Row>; include?: unknown; select?: unknown }) =>
+      withUser(world.rows.find((r) => matches(r, where as never)), include ?? (select && (select as { user?: unknown }).user)) ?? null,
+    findUniqueOrThrow: async ({ where, include }: { where: Partial<Row>; include?: unknown }) => {
+      const found = world.rows.find((r) => matches(r, where as never))
+      if (!found) throw new Error('not found')
+      return withUser(found, include)
+    },
+    findMany: async ({ where, include }: { where: Record<string, unknown>; include?: unknown }) =>
+      world.rows.filter((r) => matches(r, where)).map((r) => withUser(r, include)),
+    update: async ({ where, data }: { where: Partial<Row>; data: Partial<Row> }) => {
+      const found = world.rows.find((r) => matches(r, where as never))
+      if (!found) throw new Error('not found')
+      Object.assign(found, data)
+      return found
+    },
+    updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Partial<Row> }) => {
+      const hit = world.rows.filter((r) => matches(r, where))
+      hit.forEach((r) => Object.assign(r, data))
+      return { count: hit.length }
+    },
+    deleteMany: async ({ where }: { where: Record<string, unknown> }) => {
+      const before = world.rows.length
+      world.rows = world.rows.filter((r) => !matches(r, where))
+      return { count: before - world.rows.length }
+    },
+    upsert: async ({ where, create, update }: { where: { userId: string }; create: Partial<Row>; update: Partial<Row> }) => {
+      const found = world.rows.find((r) => r.userId === where.userId)
+      if (found) return Object.assign(found, update)
+      const made = row({ ...create, verifyToken: null, verifiedAt: null, ...create } as Partial<Row>)
+      world.rows.push(made)
+      return made
+    },
+    count: async ({ where }: { where: Record<string, unknown> }) => world.rows.filter((r) => matches(r, where)).length,
+  }
+
+  // One transaction at a time, the way Postgres' row lock makes a second
+  // writer wait for the first.
+  let queue: Promise<unknown> = Promise.resolve()
+  const db = {
+    customDomain,
+    domainPricing: {
+      findUnique: async ({ where }: { where: { mode_interval: { mode: string; interval: string } } }) =>
+        world.pricing[`${where.mode_interval.mode}:${where.mode_interval.interval}`] ?? null,
+    },
+    domainRenewal: {
+      count: async ({ where }: { where: { domainId: string; status: string; createdAt: { gte: Date } } }) =>
+        world.renewals.filter((x) => x.domainId === where.domainId && x.status === where.status && x.createdAt >= where.createdAt.gte).length,
+      create: async ({ data }: { data: { domainId: string; status: string; amount: number } }) => {
+        world.renewals.push({ ...data, createdAt: new Date() })
+        return { id: `r${world.renewals.length}`, ...data }
+      },
+    },
+    user: { findUniqueOrThrow: async ({ where }: { where: { id: string } }) => ({ balance: world.balances[where.id] ?? 0 }) },
+    earning: { create: async () => { world.earnings += 1 } },
+    $executeRaw: async (_strings: TemplateStringsArray, amount: number, userId: string) => {
+      if ((world.balances[userId] ?? 0) < amount) return 0
+      world.balances[userId] -= amount
+      return 1
+    },
+    $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+      const run = queue.then(() => fn(db))
+      queue = run.catch(() => undefined)
+      return run
+    },
+  }
+
+  const ledger = { record: async () => undefined }
+  const checker = {
+    ownership: async () => (checks.ownership ? checks.ownership() : ({ ok: true } as CheckResult)),
+    serving: async () => (checks.serving ? checks.serving() : ({ ok: true } as CheckResult)),
+  }
+  const config = { get: (key: string) => env[key] }
+  const service = new DomainsService(db as never, config as never, ledger as never, checker as never)
+  return { db, service, checker, config }
+}
+
+function world(over: Partial<World> = {}): World {
+  return {
+    rows: [],
+    balances: {},
+    pricing: {
+      'custom:monthly': { priceAmount: 1000, priceSetAt: new Date() },
+      'custom:yearly': { priceAmount: 10000, priceSetAt: new Date() },
+      'subdomain:monthly': { priceAmount: 500, priceSetAt: new Date() },
+    },
+    renewals: [],
+    earnings: 0,
+    roles: {},
+    ...over,
+  }
+}
+
+const asks = (domain: string) => ({ mode: 'custom' as const, domain, billingInterval: 'monthly' as const })
+
+// ── requests ───────────────────────────────────────────────────────────────
+
+test('requests stay closed until a price was set on purpose, a bare 0 row is not "free"', async () => {
+  const w = world({ pricing: { 'custom:monthly': { priceAmount: 0, priceSetAt: null } } })
+  const { service } = build(w)
+  await assert.rejects(service.request('u1', asks('kofi.com')), (error) => error instanceof ValidationError && /not open/.test(error.message))
+  assert.equal(w.rows.length, 0)
+
+  // An admin saving 0 deliberately is a free domain, and that does open it.
+  w.pricing['custom:monthly'] = { priceAmount: 0, priceSetAt: new Date() }
+  const view = await service.request('u1', asks('kofi.com'))
+  assert.equal(view.priceAmount, 0)
+})
+
+test('an agent cannot claim our own domain, the app address, or a name that is not public', async () => {
+  const { service } = build(world(), {}, { PLATFORM_ROOT_DOMAIN: 'jkbkdatahub.com', PUBLIC_APP_URL: 'https://app.example-hub.org' })
+  for (const bad of ['jkbkdatahub.com', 'admin.jkbkdatahub.com', 'api.jkbkdatahub.com', 'app.example-hub.org', 'x.local', 'shop.internal', 'nodots', 'a b.com', 'https://kofi.com']) {
+    await assert.rejects(service.request('u1', asks(bad)), ValidationError, bad)
+  }
+})
+
+test('a custom domain starts unproven with its own code and gets the DNS steps; a subdomain starts proven', async () => {
+  const { service } = build(world(), {}, { PLATFORM_ROOT_DOMAIN: 'jkbkdatahub.com', DOMAIN_CNAME_TARGET: 'edge.newhost.net' })
+  const custom = await service.request('u1', asks('shop.kofi.com'))
+  assert.equal(custom.verified, false)
+  assert.match(custom.dns?.txt.value ?? '', /^jkbk-verify=[0-9a-f]{32}$/)
+  assert.equal(custom.dns?.txt.name, '_jkbk-verify.shop.kofi.com')
+  assert.equal(custom.dns?.txt.host, '_jkbk-verify.shop')
+  assert.deepEqual(custom.dns?.point, { host: 'shop', type: 'CNAME', value: 'edge.newhost.net', bare: false })
+
+  const sub = await service.request('u2', { mode: 'subdomain', label: 'kwame', billingInterval: 'monthly' })
+  assert.equal(sub.domain, 'kwame.jkbkdatahub.com')
+  assert.equal(sub.verified, true)
+  assert.equal(sub.dns, null)
+})
+
+test('a bare domain is told to use an A record only when an address is configured', async () => {
+  const withIp = await build(world(), {}, { DOMAIN_APEX_IP: '203.0.113.9' }).service.request('u1', asks('kofi.com'))
+  assert.deepEqual(withIp.dns?.point, { host: '@', type: 'A', value: '203.0.113.9', bare: true })
+  const without = await build(world()).service.request('u1', asks('kofi.com'))
+  assert.equal(without.dns?.point.type, 'CNAME')
+  assert.equal(without.dns?.point.bare, true)
+})
+
+test('sending the same pending domain again keeps the proof code and the place in the queue', async () => {
+  const w = world()
+  const { service } = build(w)
+  const first = await service.request('u1', asks('kofi.com'))
+  const code = first.dns?.txt.value
+  const again = await service.request('u1', asks('kofi.com'))
+  assert.equal(again.dns?.txt.value, code)
+  assert.equal(again.requestedAt, first.requestedAt)
+})
+
+test('while a domain is live, asking for a different one is refused rather than switching the shop off', async () => {
+  const live = row({ userId: 'u1', domain: 'kofi.com', allowed: true, active: true, verifiedAt: new Date() })
+  const w = world({ rows: [live] })
+  const { service } = build(w)
+  await assert.rejects(service.request('u1', asks('other.com')), (error) => error instanceof ConflictError && error.code === 'DOMAIN_LIVE')
+  assert.equal(live.active, true)
+  assert.equal(live.domain, 'kofi.com')
+  // Re-sending the live one changes nothing, and a different billing period needs a removal first.
+  assert.equal((await service.request('u1', asks('kofi.com'))).active, true)
+  await assert.rejects(service.request('u1', { ...asks('kofi.com'), billingInterval: 'yearly' }), ValidationError)
+})
+
+test('a name someone else holds is theirs, unless their claim was never proven, approved, and has gone stale', async () => {
+  const fresh = row({ userId: 'other', domain: 'kofi.com', requestedAt: new Date() })
+  const w = world({ rows: [fresh] })
+  const { service } = build(w)
+  await assert.rejects(service.request('u1', asks('kofi.com')), (error) => error instanceof ConflictError && error.code === 'DOMAIN_TAKEN')
+
+  fresh.requestedAt = new Date(Date.now() - 49 * HOUR)
+  const taken = await service.request('u1', asks('kofi.com'))
+  assert.equal(taken.domain, 'kofi.com')
+  assert.equal(w.rows.filter((r) => r.domain === 'kofi.com').length, 1)
+  assert.equal(w.rows.find((r) => r.domain === 'kofi.com')?.userId, 'u1')
+
+  // An old claim that WAS proven (or approved) is never taken from its owner.
+  const proven = row({ userId: 'owner', domain: 'proven.com', requestedAt: new Date(Date.now() - 400 * HOUR), verifiedAt: new Date() })
+  w.rows.push(proven)
+  await assert.rejects(service.request('u1', asks('proven.com')), ConflictError)
+})
+
+// ── ownership ──────────────────────────────────────────────────────────────
+
+test('ownership is proven by the record, and a miss leaves a note for the agent', async () => {
+  const r = row({ domain: 'kofi.com' })
+  const w = world({ rows: [r] })
+  let found = false
+  const { service } = build(w, { ownership: () => (found ? { ok: true } : { ok: false, note: 'no record yet' }) })
+
+  assert.equal(await service.verifyOwnership(r.id), false)
+  assert.equal(r.verifiedAt, null)
+  assert.equal(r.checkNote, 'no record yet')
+  assert.ok(r.lastCheckedAt)
+
+  found = true
+  assert.equal(await service.verifyOwnership(r.id), true)
+  assert.ok(r.verifiedAt)
+  assert.equal(r.checkNote, null)
+})
+
+test('a proof for the old name never verifies a new one asked for mid-lookup', async () => {
+  const r = row({ domain: 'old.com', userId: 'u1' })
+  const w = world({ rows: [r] })
+  const { service } = build(w, {
+    ownership: () => {
+      // The agent swaps the domain while the DNS lookup for the old one is still running.
+      r.domain = 'new.com'
+      r.verifyToken = 'jkbk-verify=fresh'
+      return { ok: true }
+    },
+  })
+  assert.equal(await service.verifyOwnership(r.id), false)
+  assert.equal(r.verifiedAt, null)
+})
+
+// ── going live ─────────────────────────────────────────────────────────────
+
+const ready = (over: Partial<Row> = {}) =>
+  row({ allowed: true, verifiedAt: new Date(), priceAmount: 1000, ...over })
+
+test('going live is blocked, with a reason, until approved, proven, unsuspended and not owing', async () => {
+  const cases: [Partial<Row>, RegExp][] = [
+    [{ allowed: false }, /not been approved/],
+    [{ verifiedAt: null }, /Ownership/],
+    [{ suspendedAt: new Date() }, /admin/],
+    [{ graceEndsAt: new Date() }, /overdue/],
+  ]
+  for (const [over, expected] of cases) {
+    const r = ready({ userId: 'u1', ...over })
+    const w = world({ rows: [r], balances: { u1: 99999 } })
+    const { service } = build(w, { serving: () => { throw new Error('must not even look') } })
+    const result = await service.tryActivate(r.id)
+    assert.equal(result.ok, false)
+    assert.match(result.note ?? '', expected)
+    assert.equal(r.active, false)
+    assert.equal(w.balances.u1, 99999, 'nothing is charged for a blocked domain')
+  }
+  const inactive = ready({ userId: 'u2' })
+  const w = world({ rows: [inactive], roles: { u2: { role: 'agent', status: 'suspended', name: 'A', email: 'a@x.com' } }, balances: { u2: 5000 } })
+  assert.equal((await build(w).service.tryActivate(inactive.id)).ok, false)
+})
+
+test('a domain that does not serve us is not charged and not switched on', async () => {
+  const r = ready({ userId: 'u1' })
+  const w = world({ rows: [r], balances: { u1: 5000 } })
+  const { service } = build(w, { serving: () => ({ ok: false, note: 'another site is showing' }) })
+  const result = await service.tryActivate(r.id)
+  assert.equal(result.ok, false)
+  assert.equal(r.active, false)
+  assert.equal(r.checkNote, 'another site is showing')
+  assert.equal(w.balances.u1, 5000)
+  assert.equal(w.renewals.length, 0)
+})
+
+test('a first charge the balance cannot cover leaves it off, with no grace period handed out', async () => {
+  const r = ready({ userId: 'u1' })
+  const w = world({ rows: [r], balances: { u1: 400 } })
+  const { service } = build(w)
+  const result = await service.tryActivate(r.id)
+  assert.equal(result.ok, false)
+  assert.match(result.note ?? '', /GHS 10\.00/)
+  assert.equal(r.active, false)
+  assert.equal(r.graceEndsAt, null, 'nothing was live, so there is nothing to give grace on')
+  assert.equal(w.balances.u1, 400)
+  assert.equal(w.renewals.length, 0)
+})
+
+test('a serving, proven, approved domain is charged once and switched on in the same step', async () => {
+  const r = ready({ userId: 'u1' })
+  const w = world({ rows: [r], balances: { u1: 5000 } })
+  const { service } = build(w)
+  const result = await service.tryActivate(r.id)
+  assert.equal(result.ok, true)
+  assert.equal(r.active, true)
+  assert.equal(w.balances.u1, 4000)
+  assert.equal(w.renewals.length, 1)
+  assert.ok(r.nextRenewalAt && r.nextRenewalAt.getTime() > Date.now())
+  // Asking again is a no-op, not a second charge.
+  assert.equal((await service.tryActivate(r.id)).ok, true)
+  assert.equal(w.balances.u1, 4000)
+})
+
+test('two charges for the same cycle at once take the money once', async () => {
+  const r = ready({ userId: 'u1' })
+  const w = world({ rows: [r], balances: { u1: 5000 } })
+  const { service } = build(w)
+  const [a, b] = await Promise.all([service.tryActivate(r.id), service.tryActivate(r.id)])
+  assert.equal(a.ok, true)
+  assert.equal(b.ok, true)
+  assert.equal(w.balances.u1, 4000, 'charged exactly once')
+  assert.equal(w.renewals.length, 1)
+})
+
+test('a recurring charge that fails still starts grace, once, and keeps the original deadline', async () => {
+  const r = ready({ userId: 'u1', active: true, nextRenewalAt: new Date(Date.now() - HOUR) })
+  const w = world({ rows: [r], balances: { u1: 100 } })
+  const { service } = build(w)
+  assert.equal((await service.chargeCycle(r.id)).ok, false)
+  const deadline = r.graceEndsAt
+  assert.ok(deadline)
+  assert.equal((await service.chargeCycle(r.id)).ok, false)
+  assert.equal(r.graceEndsAt?.getTime(), deadline.getTime())
+  assert.equal(r.active, true, 'it keeps serving through grace')
+})
+
+test('an existing domain keeps the price it was bought at, whatever the price list says now', async () => {
+  const r = ready({ userId: 'u1', active: true, priceAmount: 1000, nextRenewalAt: new Date(Date.now() - HOUR) })
+  const w = world({ rows: [r], balances: { u1: 100000 } })
+  w.pricing['custom:monthly'] = { priceAmount: 9999, priceSetAt: new Date() }
+  const { service } = build(w)
+  assert.equal((await service.chargeCycle(r.id)).ok, true)
+  assert.equal(w.balances.u1, 99000)
+})
+
+// ── admin review ───────────────────────────────────────────────────────────
+
+test('an admin cannot mark an unproven domain live, and a suspension sticks until an admin lifts it', async () => {
+  const r = row({ userId: 'u1', allowed: true })
+  const w = world({ rows: [r], balances: { u1: 5000 } })
+  const { service } = build(w)
+  await assert.rejects(service.review(r.id, 'admin', { active: true }), (error) => error instanceof ValidationError && /Ownership/.test(error.message))
+  assert.equal(r.active, false)
+
+  r.verifiedAt = new Date()
+  await service.review(r.id, 'admin', { active: true })
+  assert.equal(r.active, true)
+
+  await service.review(r.id, 'admin', { active: false })
+  assert.equal(r.active, false)
+  assert.ok(r.suspendedAt, 'switched off on purpose')
+  assert.equal((await service.tryActivate(r.id)).ok, false, 'the automatic check cannot undo it')
+
+  await service.review(r.id, 'admin', { active: true })
+  assert.equal(r.active, true)
+  assert.equal(r.suspendedAt, null)
+})
+
+test('a refusal takes a live domain off at once', async () => {
+  const r = row({ allowed: true, active: true, verifiedAt: new Date() })
+  const { service } = build(world({ rows: [r] }))
+  await service.review(r.id, 'admin', { allowed: false, reason: 'not yours' })
+  assert.equal(r.active, false)
+  assert.equal(r.allowed, false)
+})
+
+// ── resolving, removing, checking now ──────────────────────────────────────
+
+test('a host only resolves when approved, live, proven and its agent is active', async () => {
+  const ok = ready({ userId: 'u1', domain: 'a.com', active: true })
+  const unproven = ready({ userId: 'u2', domain: 'b.com', active: true, verifiedAt: null })
+  const w = world({ rows: [ok, unproven] })
+  const { service } = build(w)
+  assert.ok(await service.resolve('a.com'))
+  assert.equal(await service.resolve('b.com'), null)
+  assert.equal(await service.resolve('nope.com'), null)
+})
+
+test('removing a domain waits out a payment that is still being confirmed', async () => {
+  const r = ready({ userId: 'u1' })
+  const w = world({ rows: [r], renewals: [{ domainId: r.id, status: 'pending', amount: 1000, createdAt: new Date() }] })
+  const { service } = build(w)
+  await assert.rejects(service.remove('u1'), (error) => error instanceof ConflictError && error.code === 'PAYMENT_IN_FLIGHT')
+  w.renewals[0].createdAt = new Date(Date.now() - 2 * HOUR)
+  await service.remove('u1')
+  assert.equal(w.rows.length, 0)
+})
+
+test('"Check now" proves ownership, goes live, and a hammered button does no extra work', async () => {
+  const r = row({ userId: 'u1', allowed: true })
+  const w = world({ rows: [r], balances: { u1: 5000 } })
+  let lookups = 0
+  const { service } = build(w, { ownership: () => { lookups += 1; return { ok: true } } })
+  const view = await service.checkNow('u1')
+  assert.equal(view.verified, true)
+  assert.equal(view.active, true)
+  assert.equal(lookups, 1)
+  const again = await service.checkNow('u1')
+  assert.equal(again.active, true)
+  assert.equal(lookups, 1)
+})
+
+// ── the scheduled passes ───────────────────────────────────────────────────
+
+function renewals(w: World, checks: Parameters<typeof build>[1] = {}) {
+  const { service, db, config } = build(w, checks)
+  const mails: string[] = []
+  const mailer = { send: async (mail: { subject: string }) => { mails.push(mail.subject); return { sent: true } } }
+  const prisma = Object.assign(db, { branding: { findFirst: async () => null } })
+  const sweeper = new DomainRenewalsService(prisma as never, service, {} as never, mailer as never, config as never)
+  return { sweeper, service, mails }
+}
+
+test('the go-live pass puts a proven domain live, and tells the agent', async () => {
+  const r = ready({ userId: 'u1' })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: { u1: { role: 'agent', status: 'active', name: 'Kofi', email: 'k@x.com' } } })
+  const { sweeper, mails } = renewals(w)
+  await sweeper.checkPendingGoLive()
+  assert.equal(r.active, true)
+  assert.deepEqual(mails, [`${r.domain} is live`])
+})
+
+test('the go-live pass leaves a suspended domain, and one switched off for non-payment, alone', async () => {
+  const suspended = ready({ userId: 'u1', suspendedAt: new Date() })
+  const unpaid = ready({ userId: 'u2', graceEndsAt: new Date(Date.now() - HOUR) })
+  const w = world({ rows: [suspended, unpaid], balances: { u1: 5000, u2: 5000 } })
+  const { sweeper, mails } = renewals(w)
+  await sweeper.checkPendingGoLive()
+  assert.equal(suspended.active, false)
+  assert.equal(unpaid.active, false)
+  assert.deepEqual(mails, [])
+  assert.equal(w.balances.u1, 5000)
+  assert.equal(w.balances.u2, 5000)
+})
+
+test('the go-live pass looks for proof on unproven custom domains, and ignores ones left unproven for weeks', async () => {
+  const recent = row({ userId: 'u1' })
+  const old = row({ userId: 'u2', requestedAt: new Date(Date.now() - 20 * 24 * HOUR) })
+  const w = world({ rows: [recent, old] })
+  const { sweeper } = renewals(w)
+  await sweeper.checkPendingGoLive()
+  assert.ok(recent.verifiedAt)
+  assert.equal(old.verifiedAt, null)
+})
+
+test('a renewal waits when the domain is down, bills nothing, and gives up only after a week', async () => {
+  const r = ready({ userId: 'u1', active: true, nextRenewalAt: new Date(Date.now() - HOUR) })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: { u1: { role: 'agent', status: 'active', name: 'Kofi', email: 'k@x.com' } } })
+  const { sweeper, mails } = renewals(w, { serving: () => ({ ok: false, note: 'not reaching us' }) })
+
+  await sweeper.sweep()
+  assert.equal(r.active, true)
+  assert.equal(w.balances.u1, 5000, 'not billed while down')
+  assert.equal(r.graceEndsAt, null, 'down is not an unpaid bill')
+  assert.ok(r.downSince)
+
+  r.downSince = new Date(Date.now() - 8 * 24 * HOUR)
+  await sweeper.sweep()
+  assert.equal(r.active, false)
+  assert.equal(w.balances.u1, 5000)
+  assert.deepEqual(mails, [`${r.domain} stopped reaching us`])
+})
+
+test('a renewal for a domain that is serving us charges as before, and clears any down mark', async () => {
+  const r = ready({ userId: 'u1', active: true, nextRenewalAt: new Date(Date.now() - HOUR), downSince: new Date(Date.now() - 24 * HOUR) })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: { u1: { role: 'agent', status: 'active', name: 'Kofi', email: 'k@x.com' } } })
+  const { sweeper } = renewals(w)
+  await sweeper.sweep()
+  assert.equal(w.balances.u1, 4000)
+  assert.equal(r.downSince, null)
+  assert.ok(r.nextRenewalAt && r.nextRenewalAt.getTime() > Date.now())
+})
+
+test('after a down-deactivation the domain comes back by itself, and is charged then', async () => {
+  const r = ready({ userId: 'u1', active: false, nextRenewalAt: new Date(Date.now() - 9 * 24 * HOUR), downSince: new Date(Date.now() - 9 * 24 * HOUR) })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: { u1: { role: 'agent', status: 'active', name: 'Kofi', email: 'k@x.com' } } })
+  const { sweeper } = renewals(w)
+  await sweeper.checkPendingGoLive()
+  assert.equal(r.active, true)
+  assert.equal(w.balances.u1, 4000)
+  assert.equal(r.downSince, null)
+})

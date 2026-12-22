@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common'
 import { AdminDomainsController, DomainPricingController, DomainsController } from './domains.controller'
 import { DomainsService } from './domains.service'
 import { DomainRenewalsService } from './domain-renewals.service'
+import { DomainChecker } from './domain-checker.service'
 import { PaystackClient } from '../payments/paystack.client'
 
 @Module({
@@ -10,7 +11,7 @@ import { PaystackClient } from '../payments/paystack.client'
   // module already imports this one (to check a checkout's domain), and it
   // holds no state, so every module that needs it just gets its own
   // instance, the same pattern FinanceModule and PaymentsModule each use.
-  providers: [DomainsService, DomainRenewalsService, PaystackClient],
+  providers: [DomainsService, DomainRenewalsService, DomainChecker, PaystackClient],
   exports: [DomainsService],
 })
 export class DomainsModule {}

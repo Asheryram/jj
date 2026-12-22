@@ -163,7 +163,7 @@ interface Store {
   markTourDone: (tourId: string) => Promise<void>
   /** Paystack's flat fee on a Mobile Money payout, in pesewas, charged to the agent at approval. */
   payoutTransferFee: number
-  /** The wildcard root a free subdomain is composed against. Null means subdomains are not set up yet. */
+  /** The wildcard root a subdomain is composed against. Null means subdomains are not set up yet. */
   domainSubdomainRoot: string | null
   /** A warning banner for the whole site, agents and guests alike. Null = not set. */
   siteNotice: string | null
@@ -289,7 +289,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
    */
   const [payoutTransferFee, setPayoutTransferFee] = useState(0)
 
-  /** The wildcard root a free subdomain is composed against. Null until the first snapshot arrives, or if unset. */
+  /** The wildcard root a subdomain is composed against. Null until the first snapshot arrives, or if unset. */
   const [domainSubdomainRoot, setDomainSubdomainRoot] = useState<string | null>(null)
 
   /** A warning banner for the whole site, sent to every role including guests. */

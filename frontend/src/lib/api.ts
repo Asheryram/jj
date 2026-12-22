@@ -375,7 +375,7 @@ export interface CatalogueSnapshot {
      */
     payoutTransferFee?: number
     /**
-     * The wildcard root a free subdomain is composed against, e.g.
+     * The wildcard root a subdomain is composed against, e.g.
      * "jkbkdatahub.com". Absent for the same reason `whatsappChannelUrl` is;
      * null (present but empty) means subdomains aren't set up on this
      * server yet, an agent's own BYO domain still works either way.
@@ -921,6 +921,18 @@ export interface MyDomainStatus {
   nextRenewalAt: string | null
   /** Set while a renewal charge has failed and this is running on borrowed time. */
   graceEndsAt: string | null
+  /** Ownership proven: a matching TXT record, or one of our own subdomains. */
+  verified: boolean
+  lastCheckedAt: string | null
+  /** Plain-words reason it is not live yet, from the last check. */
+  checkNote: string | null
+  /** An admin switched it off on purpose; it will not come back by itself. */
+  suspended: boolean
+  /** What to add at the registrar. Null for our own subdomains, and once it is live. */
+  dns: {
+    txt: { name: string; host: string; value: string }
+    point: { host: string; type: 'CNAME' | 'A'; value: string; bare: boolean }
+  } | null
 }
 
 export interface AdminDomainRow extends MyDomainStatus {
@@ -936,6 +948,8 @@ export interface DomainPrice {
   /** Only present for an admin/superadmin caller. */
   costAmount?: number
   priceAmount: number
+  /** False until an admin saved a price on purpose; requests stay closed until then. */
+  priceSet: boolean
 }
 
 export type FeedbackCategory = 'suggestion' | 'issue'
@@ -1596,6 +1610,9 @@ export const api = {
     request<MyDomainStatus>('/domains/request', { method: 'POST', body: input }),
 
   removeDomain: () => request<void>('/domains/mine', { method: 'DELETE' }),
+
+  /** Look for the ownership record and, when everything else is in place, go live. */
+  checkMyDomain: () => request<MyDomainStatus>('/domains/mine/check', { method: 'POST' }),
 
   /** Retry this cycle's charge from balance, usable in grace or once already deactivated. */
   payDomainByBalance: () => request<{ ok: boolean }>('/domains/mine/renew/pay-balance', { method: 'POST' }),
