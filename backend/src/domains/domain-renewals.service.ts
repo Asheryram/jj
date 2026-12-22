@@ -14,8 +14,18 @@ const SWEEP_INTERVAL_MS = 12 * 60 * 60_000
 /** Every 6 hours, see `checkPendingGoLive`. Independent of `SWEEP_INTERVAL_MS`, a different concern on its own clock. */
 const GO_LIVE_CHECK_INTERVAL_MS = 6 * 60 * 60_000
 
-/** How long a single reachability check waits before giving up on a domain, one at a time, not worth blocking the whole sweep over a slow one. */
-const GO_LIVE_CHECK_TIMEOUT_MS = 10_000
+/** How many domains one go-live pass looks at, so a backlog is worked through over several passes, not one long one. */
+const GO_LIVE_BATCH = 40
+
+/** How long a request is checked for its ownership proof on its own before it is left to the agent's "Check now". */
+const OWNERSHIP_WATCH_DAYS = 14
+
+/**
+ * A live domain that stops serving us waits, unbilled, for its renewal; it is
+ * only switched off after being down this long. A host having a bad afternoon
+ * must not cost an agent their shop address.
+ */
+const DOWN_LIMIT_DAYS = 7
 
 /**
  * The recurring side of domain billing: sweeping for a cycle that has come
@@ -71,6 +81,22 @@ export class DomainRenewalsService implements OnApplicationBootstrap, OnModuleDe
       include: { user: { select: { name: true, email: true } } },
     })
     for (const row of due) {
+      // Never bill for a domain that is not actually serving us. The renewal
+      // just waits (it keeps coming back every sweep) and the next cycle starts
+      // from whenever it is charged, so the days it was down are not billed.
+      const seen = await this.domains.recheckServing(row)
+      if (!seen.ok) {
+        const downFor = seen.downSince ? Date.now() - seen.downSince.getTime() : 0
+        if (downFor > DOWN_LIMIT_DAYS * 86_400_000) {
+          await this.prisma.customDomain.update({ where: { id: row.id }, data: { active: false } })
+          this.log.warn(`domain ${row.id} (${row.domain}) deactivated, it has not served us for ${DOWN_LIMIT_DAYS} days`)
+          await this.alertDown(row.domain, row.user.name, row.user.email)
+        } else {
+          this.log.warn(`domain ${row.id} (${row.domain}) renewal held, it is not serving us`)
+        }
+        continue
+      }
+
       const result = await this.domains.chargeCycle(row.id)
       if (!result.ok) {
         this.log.warn(`domain ${row.id} (${row.domain}) renewal failed, entering grace`)
@@ -90,65 +116,102 @@ export class DomainRenewalsService implements OnApplicationBootstrap, OnModuleDe
   }
 
   /**
-   * Approved domains still waiting on DNS, checked for whether they have
-   * actually started resolving here yet, so "Mark as live" is a fallback an
-   * admin can still reach for, not the only way a domain ever goes live.
+   * The automatic half of getting a domain live, every few hours:
    *
-   * One at a time, not in parallel: these are outbound requests to
-   * arbitrary third-party domains an agent typed in, a slow or hanging one
-   * must not delay or crowd out checking the rest.
+   *  1. a custom domain whose ownership is not proven yet gets its TXT record
+   *     looked for, so an agent who adds the record and walks away does not
+   *     have to come back and press anything;
+   *  2. an approved, proven domain that is not live yet goes through the one
+   *     activation gate (`DomainsService.tryActivate`): seen serving us, then
+   *     charged and switched on together.
+   *
+   * What is deliberately NOT picked up here: a domain an admin suspended, and
+   * one switched off for an unpaid renewal. Both used to qualify as "approved
+   * but not live", so a domain suspended for abuse, or one that never paid,
+   * came back by itself within hours. Those only return through an admin or
+   * through the agent paying.
+   *
+   * One at a time: these are outbound requests to domains agents typed in, a
+   * slow one must not crowd out the rest.
    */
   async checkPendingGoLive(): Promise<void> {
+    const unproven = await this.prisma.customDomain.findMany({
+      where: {
+        mode: 'custom',
+        verifiedAt: null,
+        requestedAt: { gte: new Date(Date.now() - OWNERSHIP_WATCH_DAYS * 86_400_000) },
+      },
+      orderBy: { lastCheckedAt: { sort: 'asc', nulls: 'first' } },
+      take: GO_LIVE_BATCH,
+    })
+    for (const row of unproven) {
+      await this.domains
+        .verifyOwnership(row.id)
+        .catch((error) => this.log.error(`ownership check for ${row.domain} failed: ${String(error)}`))
+    }
+
     const pending = await this.prisma.customDomain.findMany({
-      where: { allowed: true, active: false },
+      where: {
+        allowed: true,
+        active: false,
+        graceEndsAt: null,
+        suspendedAt: null,
+        verifiedAt: { not: null },
+      },
+      include: { user: { select: { name: true, email: true } } },
+      orderBy: { lastCheckedAt: { sort: 'asc', nulls: 'first' } },
+      take: GO_LIVE_BATCH,
     })
     for (const row of pending) {
-      const reachable = await this.isReachable(row.domain)
-      if (!reachable) continue
-
-      // Re-checked through the exact same path a human clicking "Mark as
-      // live" uses (`DomainsService.review`), not a shortcut around it: the
-      // first cycle's charge, the suspended-agent guard, all of it applies
-      // identically whether a person or this sweep is the one flipping it.
-      // `'system'` is never actually written anywhere, `reviewedBy` is only
-      // touched when `allowed` also changes, which it isn't here.
       try {
-        await this.domains.review(row.id, 'system', { active: true })
-        this.log.log(`domain ${row.id} (${row.domain}) resolved on its own, marked live`)
+        const result = await this.domains.tryActivate(row.id)
+        if (result.ok) {
+          this.log.log(`domain ${row.id} (${row.domain}) is serving us, marked live`)
+          await this.alertLive(row.domain, row.user.name, row.user.email)
+        }
       } catch (error) {
-        this.log.error(`domain ${row.id} (${row.domain}) resolved but could not be marked live: ${String(error)}`)
+        this.log.error(`domain ${row.id} (${row.domain}) could not be marked live: ${String(error)}`)
       }
-    }
-  }
-
-  /**
-   * A plain `GET https://<domain>/`, accepting any 2xx as "this is actually
-   * serving something now". Not a check that it is specifically serving
-   * THIS shop, DNS pointed here at all (rather than nowhere, or somewhere
-   * else entirely) is the whole gap this closes, the same trust an admin
-   * clicking "Mark as live" by hand is already extending. A DNS failure, a
-   * connection refusal, or a certificate not issued yet (Vercel needs DNS
-   * to resolve before it can even attempt one) all land in the `catch`,
-   * exactly the "not ready yet, try again next sweep" outcome, not an error
-   * worth logging loudly for every domain that just hasn't been pointed
-   * here yet.
-   */
-  private async isReachable(domain: string): Promise<boolean> {
-    try {
-      const response = await fetch(`https://${domain}/`, {
-        method: 'GET',
-        redirect: 'follow',
-        signal: AbortSignal.timeout(GO_LIVE_CHECK_TIMEOUT_MS),
-      })
-      return response.ok
-    } catch {
-      return false
     }
   }
 
   private async platformName(): Promise<string> {
     const branding = await this.prisma.branding.findFirst({ where: { userId: null } })
     return branding?.shopName ?? 'JamesDataConsult'
+  }
+
+  /** Sent once, when a domain first goes live: it was just charged, the agent should hear of it. */
+  async alertLive(domain: string, agentName: string, email: string): Promise<void> {
+    const shopName = await this.platformName()
+    const link = appUrl(this.config, '/app/shop-look')
+    const explanation =
+      `${escape(domain)} is pointed at us and now carries your shop. Its first billing period has just been ` +
+      'charged to your balance, you can see the details on your dashboard.'
+    const body =
+      `<p style="margin:0 0 18px;font-size:15px;line-height:1.6">${explanation}</p>` +
+      `<p style="margin:0"><a href="${link}" style="display:inline-block;background:#0B3B8F;color:#fff;font-weight:600;font-size:14px;padding:10px 18px;border-radius:8px;text-decoration:none">Open my dashboard</a></p>`
+    const html = wrap(shopName, 'Your domain is live', body, `Hello ${escape(agentName)}.`)
+    const text = `${explanation}\n\nOpen my dashboard: ${link}`
+    await this.mailer
+      .send({ to: email, subject: `${domain} is live`, html, text })
+      .catch((error) => this.log.error(`could not email ${email} that ${domain} is live: ${String(error)}`))
+  }
+
+  private async alertDown(domain: string, agentName: string, email: string): Promise<void> {
+    const shopName = await this.platformName()
+    const link = appUrl(this.config, '/app/shop-look')
+    const explanation =
+      `${escape(domain)} has not been reaching us for ${DOWN_LIMIT_DAYS} days, so we switched it off and have ` +
+      'not charged you for the time it was down. If you moved or changed its DNS, point it back at us and it ' +
+      'will switch itself on again; nothing else is needed.'
+    const body =
+      `<p style="margin:0 0 18px;font-size:15px;line-height:1.6">${explanation}</p>` +
+      `<p style="margin:0"><a href="${link}" style="display:inline-block;background:#0B3B8F;color:#fff;font-weight:600;font-size:14px;padding:10px 18px;border-radius:8px;text-decoration:none">See what to set up</a></p>`
+    const html = wrap(shopName, 'Your domain stopped reaching us', body, `Hello ${escape(agentName)}.`)
+    const text = `${explanation}\n\nSee what to set up: ${link}`
+    await this.mailer
+      .send({ to: email, subject: `${domain} stopped reaching us`, html, text })
+      .catch((error) => this.log.error(`could not email ${email} that ${domain} went down: ${String(error)}`))
   }
 
   private async alertGrace(domain: string, agentName: string, email: string): Promise<void> {
@@ -193,7 +256,11 @@ export class DomainRenewalsService implements OnApplicationBootstrap, OnModuleDe
   async payByBalance(userId: string): Promise<{ ok: boolean }> {
     const domain = await this.prisma.customDomain.findUnique({ where: { userId } })
     if (!domain) throw new NotFoundError('You have no domain on file.')
-    if (!domain.graceEndsAt && domain.active) {
+    // Only a domain that is actually behind on a payment owes one. A domain
+    // that is merely waiting to go live, or was switched off for not reaching
+    // us, is brought back by the checks, not by paying; paying would have put
+    // it on the air without ever being seen serving.
+    if (!domain.graceEndsAt) {
       throw new ConflictError('NOT_DUE', 'This domain is not behind on a payment.')
     }
 
@@ -221,7 +288,11 @@ export class DomainRenewalsService implements OnApplicationBootstrap, OnModuleDe
       include: { user: { select: { email: true, name: true } } },
     })
     if (!domain) throw new NotFoundError('You have no domain on file.')
-    if (!domain.graceEndsAt && domain.active) {
+    // Only a domain that is actually behind on a payment owes one. A domain
+    // that is merely waiting to go live, or was switched off for not reaching
+    // us, is brought back by the checks, not by paying; paying would have put
+    // it on the air without ever being seen serving.
+    if (!domain.graceEndsAt) {
       throw new ConflictError('NOT_DUE', 'This domain is not behind on a payment.')
     }
     if (domain.priceAmount <= 0) {

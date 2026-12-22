@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query } from '@nestjs/common'
 import { ApiExcludeEndpoint, ApiTags } from '@nestjs/swagger'
+import { Throttle } from '@nestjs/throttler'
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, MaxLength, Min, ValidateIf } from 'class-validator'
 import type { BillingInterval, DomainMode } from '@prisma/client'
 import { CurrentUser, Roles, type AuthUser } from '../common/auth'
@@ -94,6 +95,18 @@ export class DomainsController {
   @Get('mine')
   mine(@CurrentUser() user: AuthUser) {
     return this.domains.mine(user.id)
+  }
+
+  /**
+   * "Check now": look for the ownership record and, if everything else is in
+   * place, go live. Throttled on top of the per-domain cooldown: it makes
+   * outbound requests, so it is not a free endpoint.
+   */
+  @Roles('agent')
+  @Throttle({ burst: { limit: 6, ttl: 60_000 } })
+  @Post('mine/check')
+  check(@CurrentUser() user: AuthUser) {
+    return this.domains.checkNow(user.id)
   }
 
   /** Drop the agent's own domain and go back to the plain /s/&lt;code&gt; link. */

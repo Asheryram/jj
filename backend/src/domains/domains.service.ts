@@ -5,6 +5,22 @@ import { PrismaService } from '../prisma/prisma.service'
 import { LedgerService } from '../finance/ledger.service'
 import { addInterval, renewalPeriodFor } from './renewal-period'
 import { ConflictError, NotFoundError, ValidationError } from '../common/domain-errors'
+import { DomainChecker } from './domain-checker.service'
+import {
+  BLOCKED_TLDS,
+  DOMAIN_SHAPE,
+  newVerifyToken,
+  relativeHost,
+  verifyRecordName,
+} from './domain-checks'
+
+/** What an agent must add at their registrar, built from config so a change of host is one setting, not a code change. */
+export interface DnsInstructions {
+  /** Proof of ownership. `host` is the short form most registrars want, `name` the full record name. */
+  txt: { name: string; host: string; value: string }
+  /** Where the domain should point. `a` is set (instead of `cname`) only for a bare domain on a host that wants an IP. */
+  point: { host: string; type: 'CNAME' | 'A'; value: string; bare: boolean }
+}
 
 export interface MineView {
   domain: string
@@ -15,11 +31,20 @@ export interface MineView {
   reviewedAt: string | null
   reason: string | null
   billingInterval: BillingInterval
-  /** Pesewas, per `billingInterval`, frozen at request/last-renewal time. */
+  /** Pesewas, per `billingInterval`, frozen at request time, a price change never touches a domain that already exists. */
   priceAmount: number
   nextRenewalAt: string | null
   /** Set while a renewal charge has failed and this is running on borrowed time. */
   graceEndsAt: string | null
+  /** Ownership proven: a matching TXT record, or a platform subdomain. */
+  verified: boolean
+  lastCheckedAt: string | null
+  /** Plain-words reason it is not live yet, from the last check. */
+  checkNote: string | null
+  /** An admin switched it off on purpose. */
+  suspended: boolean
+  /** Null for a platform subdomain, nothing to set up at a registrar. */
+  dns: DnsInstructions | null
 }
 
 export interface AdminDomainView extends MineView {
@@ -41,6 +66,8 @@ export interface DomainPriceView {
   costAmount?: number
   /** What an agent actually pays, pesewas. Always present. */
   priceAmount: number
+  /** False until an admin has saved a price on purpose; requests stay closed until then. */
+  priceSet: boolean
 }
 
 /** Labels no agent can claim as their own subdomain. */
@@ -60,6 +87,12 @@ const SUBDOMAIN_LABEL_PATTERN = /^(?!-)[a-z0-9-]{2,63}(?<!-)$/
 /** How long a domain keeps serving after a renewal charge fails, before `DomainRenewalsService` deactivates it. */
 export const GRACE_PERIOD_DAYS: number = 5
 
+/** An unproven, unapproved claim on a name stops blocking its real owner after this long. */
+const STALE_CLAIM_MS = 48 * 60 * 60_000
+
+/** How often one domain's "Check now" actually does work, a faster click is answered from the last result. */
+const CHECK_NOW_COOLDOWN_MS = 15_000
+
 @Injectable()
 export class DomainsService {
   private readonly log = new Logger(DomainsService.name)
@@ -68,6 +101,7 @@ export class DomainsService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     private readonly ledger: LedgerService,
+    private readonly checker: DomainChecker,
   ) {}
 
   /**
@@ -96,52 +130,71 @@ export class DomainsService {
   }
 
   /**
-   * Propose a domain, or change the one already on file. Billed exactly the
-   * same way whichever `mode` this is, see `CustomDomain.mode`'s own doc
-   * comment for why: only how the domain string is built and reviewed
-   * actually differs.
+   * Propose a domain, or change the one already on file.
    *
-   * One row per agent (`userId` is unique), so this is an upsert, not a plain
-   * create. Re-submitting the exact domain that is already `allowed` is a
-   * no-op, resetting it to pending on every duplicate click would suspend a
-   * live shop for no reason. Anything else (a new domain, or resubmitting one
-   * that was refused or never reviewed) resets the review from scratch: an
-   * approval only ever covers the exact string it was granted for, and a mode
-   * or billing-interval change on an already-live domain is exactly that,
-   * a new domain, whatever renewal history the old row had stops applying.
+   * One row per agent (`userId` is unique), so this is an upsert. Resubmitting
+   * the same name never wipes progress: an approved or still-pending request
+   * is returned as it is, so a double click cannot reset a review, throw away
+   * the proof code the agent already published, or take a live shop down.
+   * A DIFFERENT name while the current one is live is refused: replacing it
+   * would switch the shop off on the spot, and the agent should choose that
+   * (remove first), not stumble into it.
+   *
+   * A custom domain starts unverified with its own proof code; a platform
+   * subdomain is verified from the start (we own the root). Either way the
+   * price must have been set on purpose, see `priceFor`.
    */
   async request(
     userId: string,
     input: { mode: DomainMode; label?: string; domain?: string; billingInterval: BillingInterval },
   ): Promise<MineView> {
-    const domain =
-      input.mode === 'subdomain'
-        ? this.composeSubdomain(input.label)
-        : normalizeDomain(input.domain ?? '')
-
-    if (input.mode === 'custom' && !domain) {
-      throw new ValidationError('Enter a valid domain, like blayshop.com.')
-    }
-
+    const domain = input.mode === 'subdomain' ? this.composeSubdomain(input.label) : this.checkedCustomDomain(input.domain)
     const price = await this.priceFor(input.mode, input.billingInterval)
+    const mine = await this.prisma.customDomain.findUnique({ where: { userId } })
+
+    if (mine && mine.domain === domain) {
+      if (mine.allowed || mine.reviewedAt === null) {
+        if (mine.billingInterval === input.billingInterval) return this.view(mine)
+        if (mine.allowed) {
+          throw new ValidationError('The billing period is fixed while this domain is approved. Remove it first to change it.')
+        }
+        const updated = await this.prisma.customDomain.update({
+          where: { userId },
+          data: { billingInterval: input.billingInterval, priceAmount: price.priceAmount },
+        })
+        return this.view(updated)
+      }
+      // A refused request, sent again: falls through and starts the review over.
+    } else if (mine?.active) {
+      throw new ConflictError(
+        'DOMAIN_LIVE',
+        `${mine.domain} is live right now. Remove it first if you want a different one, replacing it would switch your shop address off immediately.`,
+      )
+    }
 
     const takenByOther = await this.prisma.customDomain.findUnique({ where: { domain } })
     if (takenByOther && takenByOther.userId !== userId) {
-      throw new ConflictError('DOMAIN_TAKEN', 'That domain is already registered to another account.')
+      // A claim nobody ever proved or got approved does not lock a name forever:
+      // otherwise typing someone else's domain in first would block its real owner.
+      const stale =
+        takenByOther.verifiedAt === null &&
+        !takenByOther.allowed &&
+        Date.now() - takenByOther.requestedAt.getTime() > STALE_CLAIM_MS
+      if (!stale) {
+        throw new ConflictError('DOMAIN_TAKEN', 'That domain is already registered to another account.')
+      }
+      await this.prisma.customDomain.deleteMany({ where: { id: takenByOther.id, verifiedAt: null, allowed: false } })
     }
 
-    const mine = await this.prisma.customDomain.findUnique({ where: { userId } })
-    if (mine && mine.domain === domain && mine.allowed) {
-      return toMineView(mine)
-    }
+    const isCustom = input.mode === 'custom'
+    const verifyToken = isCustom ? (mine?.domain === domain && mine.verifyToken) || newVerifyToken() : null
+    const verifiedAt = isCustom ? null : new Date()
 
     // The `findUnique` above proves nothing about what is still true by the
     // time this write runs: two agents submitting the same domain within the
     // same instant can both pass that check before either commits. The `domain`
     // column's own unique constraint is the real guard; a P2002 here means we
-    // lost that race, not that something is broken, so it is remapped to the
-    // same friendly conflict the earlier check throws, rather than let a raw
-    // constraint violation reach the client.
+    // lost that race, not that something is broken.
     let row
     try {
       row = await this.prisma.customDomain.upsert({
@@ -152,6 +205,8 @@ export class DomainsService {
           mode: input.mode,
           billingInterval: input.billingInterval,
           priceAmount: price.priceAmount,
+          verifyToken,
+          verifiedAt,
         },
         update: {
           domain,
@@ -166,6 +221,13 @@ export class DomainsService {
           reason: null,
           nextRenewalAt: null,
           graceEndsAt: null,
+          verifyToken,
+          verifiedAt,
+          lastCheckedAt: null,
+          checkNote: null,
+          servingAt: null,
+          downSince: null,
+          suspendedAt: null,
         },
       })
     } catch (error) {
@@ -174,7 +236,33 @@ export class DomainsService {
       }
       throw error
     }
-    return toMineView(row)
+    return this.view(row)
+  }
+
+  /**
+   * An agent's own domain, validated beyond its shape: never one of ours (the
+   * platform root and everything under it is what "Our subdomain" is for, and
+   * letting it through here would sidestep the reserved-label list), never the
+   * app's own address, never a name that cannot be a public website.
+   */
+  private checkedCustomDomain(raw: string | undefined): string {
+    const domain = normalizeDomain(raw ?? '')
+    if (!domain || domain.length > 253 || !DOMAIN_SHAPE.test(domain)) {
+      throw new ValidationError('Enter a valid domain, like blayshop.com.')
+    }
+    const tld = domain.slice(domain.lastIndexOf('.') + 1)
+    if (BLOCKED_TLDS.has(tld)) {
+      throw new ValidationError('That is not a public web address. Enter a domain you own, like blayshop.com.')
+    }
+    const ours = [this.config.get<string>('PLATFORM_ROOT_DOMAIN'), hostOf(this.config.get<string>('PUBLIC_APP_URL'))]
+      .map((value) => value?.trim().toLowerCase())
+      .filter((value): value is string => Boolean(value))
+    for (const own of ours) {
+      if (domain === own || domain.endsWith(`.${own}`)) {
+        throw new ValidationError('That address belongs to this platform. Choose "Our subdomain" to get one under it.')
+      }
+    }
+    return domain
   }
 
   /** Builds and validates `<label>.<PLATFORM_ROOT_DOMAIN>`, rejecting a reserved or malformed label before it reaches the database. */
@@ -191,7 +279,7 @@ export class DomainsService {
 
   async mine(userId: string): Promise<MineView | null> {
     const row = await this.prisma.customDomain.findUnique({ where: { userId } })
-    return row ? toMineView(row) : null
+    return row ? this.view(row) : null
   }
 
   /**
@@ -205,8 +293,19 @@ export class DomainsService {
    * `resolve()` stops answering for it the instant the row is gone.
    */
   async remove(userId: string): Promise<void> {
-    const deleted = await this.prisma.customDomain.deleteMany({ where: { userId } })
-    if (deleted.count === 0) throw new NotFoundError('You have no domain on file.')
+    const row = await this.prisma.customDomain.findUnique({ where: { userId } })
+    if (!row) throw new NotFoundError('You have no domain on file.')
+
+    // A Paystack payment for this domain that is still being confirmed would,
+    // once confirmed, find no domain to apply to, and the agent would have paid
+    // for nothing. Wait for it to settle.
+    const inFlight = await this.prisma.domainRenewal.count({
+      where: { domainId: row.id, status: 'pending', createdAt: { gte: new Date(Date.now() - 60 * 60_000) } },
+    })
+    if (inFlight > 0) {
+      throw new ConflictError('PAYMENT_IN_FLIGHT', 'A payment for this domain is still being confirmed. Try again in a few minutes.')
+    }
+    await this.prisma.customDomain.deleteMany({ where: { userId } })
   }
 
   /** The superadmin's review queue. `pending` means never yet decided. */
@@ -217,7 +316,7 @@ export class DomainsService {
       include: { user: { select: { name: true, referralCode: true } } },
     })
     return rows.map((row) => ({
-      ...toMineView(row),
+      ...this.view(row),
       id: row.id,
       userId: row.userId,
       agentName: row.user.name,
@@ -261,13 +360,18 @@ export class DomainsService {
     })
     if (!existing) throw new NotFoundError('No domain request found.')
 
-    // Refusing forces active off regardless of what `input.active` also
-    // asked for in the same call, same as before; otherwise an explicit
-    // `active` wins, and failing that, whatever it already was.
-    const nextActive = input.allowed === false ? false : (input.active ?? existing.active)
-    const willFirstActivate = !existing.active && nextActive
+    // Going live is not a flag an admin can flip: it goes through exactly the
+    // gate the automatic check uses (approved, ownership proven, actually
+    // serving, first cycle charged in the same breath), so a person clicking
+    // "Mark as live" cannot put an unproven or unpaid domain on the air.
+    const goLive = input.allowed !== false && input.active === true && !existing.active
+    // Refusing forces active off whatever else the call said.
+    const nextActive = input.allowed === false ? false : goLive ? false : (input.active ?? existing.active)
+    // An admin switching a domain off is deliberate; the automatic go-live
+    // check must not quietly undo it six hours later.
+    const holding = input.allowed !== false && input.active === false
 
-    const row = await this.prisma.customDomain.update({
+    await this.prisma.customDomain.update({
       where: { id },
       data: {
         active: nextActive,
@@ -279,25 +383,159 @@ export class DomainsService {
               reason: input.allowed ? null : (input.reason ?? existing.reason),
             }
           : {}),
+        ...(holding ? { suspendedAt: new Date() } : {}),
+        ...(goLive || input.allowed === true ? { suspendedAt: null } : {}),
       },
-      include: { user: { select: { name: true, referralCode: true } } },
     })
 
-    if (willFirstActivate) await this.chargeCycle(row.id)
+    if (goLive) {
+      const result = await this.tryActivate(id)
+      if (!result.ok) throw new ValidationError(`Not live yet: ${result.note}`)
+    }
 
-    const current = willFirstActivate
-      ? await this.prisma.customDomain.findUniqueOrThrow({
-          where: { id },
-          include: { user: { select: { name: true, referralCode: true } } },
-        })
-      : row
-
+    const current = await this.prisma.customDomain.findUniqueOrThrow({
+      where: { id },
+      include: { user: { select: { name: true, referralCode: true } } },
+    })
     return {
-      ...toMineView(current),
+      ...this.view(current),
       id: current.id,
       userId: current.userId,
       agentName: current.user.name,
       agentCode: current.user.referralCode,
+    }
+  }
+
+  // ── Checks: ownership, going live, staying live ──────────────────────────
+
+  /** Look for the agent's TXT record. Safe to call any time, any number of times. */
+  async verifyOwnership(id: string): Promise<boolean> {
+    const row = await this.prisma.customDomain.findUnique({ where: { id } })
+    if (!row) return false
+    if (row.verifiedAt) return true
+    if (row.mode !== 'custom' || !row.verifyToken) return false
+
+    const result = await this.checker.ownership(row.domain, row.verifyToken)
+    const now = new Date()
+    // Conditional on the SAME name and code: the agent may have swapped the
+    // domain while the DNS lookup was running, and a proof for the old name
+    // must never verify the new one.
+    const claim = await this.prisma.customDomain.updateMany({
+      where: { id, domain: row.domain, verifyToken: row.verifyToken, verifiedAt: null },
+      data: result.ok
+        ? { verifiedAt: now, lastCheckedAt: now, checkNote: null }
+        : { lastCheckedAt: now, checkNote: result.note },
+    })
+    return result.ok && claim.count > 0
+  }
+
+  /**
+   * Put an approved, proven domain live, or say why not. The only door to
+   * `active: true` for a first activation, whether the automatic check, an
+   * admin's button or the agent's own "Check now" is the caller.
+   *
+   * Nothing is charged until the domain is seen serving us, and the charge and
+   * the switch-on happen in one transaction (`chargeCycle` with `activate`), so
+   * there is no moment where it is live and unpaid or paid and off. A balance
+   * that cannot cover it leaves the domain off with a note; it does NOT start
+   * a grace period, because nothing was ever live to be graced.
+   */
+  async tryActivate(id: string): Promise<{ ok: boolean; note: string | null }> {
+    const row = await this.prisma.customDomain.findUnique({
+      where: { id },
+      include: { user: { select: { role: true, status: true } } },
+    })
+    if (!row) return { ok: false, note: 'No such domain.' }
+    if (row.active) return { ok: true, note: null }
+
+    const blocker = !row.allowed
+      ? 'It has not been approved yet.'
+      : !row.verifiedAt
+        ? 'Ownership has not been proven yet.'
+        : row.suspendedAt
+          ? 'It was switched off by an admin.'
+          : row.graceEndsAt
+            ? 'A renewal payment is overdue, pay it first.'
+            : row.user.role !== 'agent' || row.user.status !== 'active'
+              ? 'This account is not active.'
+              : null
+    if (blocker) return { ok: false, note: blocker }
+
+    const seen = await this.checker.serving(row.domain)
+    const now = new Date()
+    await this.prisma.customDomain.updateMany({
+      where: { id, domain: row.domain },
+      data: seen.ok
+        ? { lastCheckedAt: now, checkNote: null, servingAt: now, downSince: null }
+        : { lastCheckedAt: now, checkNote: seen.note },
+    })
+    if (!seen.ok) return { ok: false, note: seen.note }
+
+    const charged = await this.chargeCycle(id, { activate: true })
+    if (!charged.ok) {
+      const note = `Your balance could not cover the first charge of ${cedisText(row.priceAmount)}. Top up, then press "Check now".`
+      await this.prisma.customDomain.updateMany({ where: { id, domain: row.domain }, data: { checkNote: note } })
+      return { ok: false, note }
+    }
+    return { ok: true, note: null }
+  }
+
+  /** Is a live domain still serving us, and since when has it not been. Used before a renewal charges. */
+  async recheckServing(row: {
+    id: string
+    domain: string
+    downSince: Date | null
+  }): Promise<{ ok: boolean; downSince: Date | null }> {
+    const seen = await this.checker.serving(row.domain)
+    const now = new Date()
+    const downSince = seen.ok ? null : (row.downSince ?? now)
+    await this.prisma.customDomain.updateMany({
+      where: { id: row.id, domain: row.domain },
+      data: seen.ok
+        ? { lastCheckedAt: now, checkNote: null, servingAt: now, downSince: null }
+        : { lastCheckedAt: now, checkNote: seen.note, downSince },
+    })
+    return { ok: seen.ok, downSince }
+  }
+
+  /**
+   * The agent's own "Check now": prove ownership if that is what is missing,
+   * then try to go live. Rate-limited per domain so a hammered button is a
+   * cheap no-op rather than a stream of DNS lookups and outbound requests.
+   */
+  async checkNow(userId: string): Promise<MineView> {
+    const row = await this.prisma.customDomain.findUnique({ where: { userId } })
+    if (!row) throw new NotFoundError('You have no domain on file.')
+    if (row.lastCheckedAt && Date.now() - row.lastCheckedAt.getTime() < CHECK_NOW_COOLDOWN_MS) return this.view(row)
+
+    if (!row.verifiedAt) await this.verifyOwnership(row.id)
+    const fresh = await this.prisma.customDomain.findUniqueOrThrow({ where: { id: row.id } })
+    if (fresh.verifiedAt && fresh.allowed && !fresh.active && !fresh.graceEndsAt && !fresh.suspendedAt) {
+      await this.tryActivate(fresh.id)
+    }
+    const current = await this.prisma.customDomain.findUnique({ where: { userId } })
+    if (!current) throw new NotFoundError('You have no domain on file.')
+    return this.view(current)
+  }
+
+  /** The row as the agent or admin sees it, with the DNS steps built from config. */
+  private view(row: DomainViewRow): MineView {
+    return toMineView(row, this.dnsFor(row))
+  }
+
+  private dnsFor(row: { domain: string; mode: DomainMode; verifyToken: string | null }): DnsInstructions | null {
+    if (row.mode !== 'custom' || !row.verifyToken) return null
+    const name = verifyRecordName(row.domain)
+    const target = this.config.get<string>('DOMAIN_CNAME_TARGET')?.trim() || 'cname.vercel-dns.com'
+    const apexIp = this.config.get<string>('DOMAIN_APEX_IP')?.trim()
+    const host = relativeHost(row.domain, row.domain)
+    const bare = host === '@'
+    return {
+      txt: { name, host: relativeHost(name, row.domain), value: row.verifyToken },
+      point:
+        bare && apexIp
+          ? { host, type: 'A', value: apexIp, bare }
+          : { host, type: 'CNAME', value: target, bare },
     }
   }
 
@@ -384,19 +622,42 @@ export class DomainsService {
    * both pass. Failure is not an error here, it is the grace-period path,
    * the caller reads `ok` rather than catching anything.
    */
-  async chargeCycle(domainId: string): Promise<{ ok: boolean }> {
+  async chargeCycle(domainId: string, opts: { activate?: boolean } = {}): Promise<{ ok: boolean }> {
     const domain = await this.prisma.customDomain.findUniqueOrThrow({ where: { id: domainId } })
     const periodStart = new Date()
     const periodEnd = addInterval(periodStart, domain.billingInterval)
+    // What a successful cycle writes. A first activation also switches the
+    // domain on in the same transaction: charged means live, live means charged.
+    const paidUp = {
+      nextRenewalAt: periodEnd,
+      graceEndsAt: null,
+      ...(opts.activate ? { active: true, servingAt: periodStart, downSince: null, checkNote: null } : {}),
+    }
 
     return this.prisma.$transaction(async (tx) => {
+      // Claim the cycle before charging for it. The sweep, the agent's own
+      // "pay now" and a first activation can all arrive at the same domain at
+      // once, each having read it a moment ago; only one may charge. The no-op
+      // write takes the row lock, and the WHERE no longer matches for whoever
+      // comes second, who then just reports where things stand.
+      const claim = await tx.customDomain.updateMany({
+        where: {
+          id: domainId,
+          nextRenewalAt: domain.nextRenewalAt,
+          graceEndsAt: domain.graceEndsAt,
+          active: domain.active,
+        },
+        data: { nextRenewalAt: domain.nextRenewalAt },
+      })
+      if (claim.count === 0) {
+        const now = await tx.customDomain.findUnique({ where: { id: domainId } })
+        return { ok: Boolean(now && now.nextRenewalAt && now.nextRenewalAt > periodStart && !now.graceEndsAt) }
+      }
+
       if (domain.priceAmount <= 0) {
-        // Free (no price configured, or an admin zeroed it out deliberately),
-        // nothing to charge, just roll the period forward.
-        await tx.customDomain.update({
-          where: { id: domainId },
-          data: { nextRenewalAt: periodEnd, graceEndsAt: null },
-        })
+        // Free (an admin set it to 0 on purpose), nothing to charge, just roll
+        // the period forward.
+        await tx.customDomain.update({ where: { id: domainId }, data: paidUp })
         await tx.domainRenewal.create({
           data: {
             domainId,
@@ -417,6 +678,10 @@ export class DomainsService {
       `
 
       if (affected === 0) {
+        // A first activation that cannot be paid for just does not happen:
+        // nothing was live, so there is nothing to give grace on.
+        if (opts.activate) return { ok: false }
+
         await tx.domainRenewal.create({
           data: {
             domainId,
@@ -454,10 +719,7 @@ export class DomainsService {
           depth: 0,
         },
       })
-      await tx.customDomain.update({
-        where: { id: domainId },
-        data: { nextRenewalAt: periodEnd, graceEndsAt: null },
-      })
+      await tx.customDomain.update({ where: { id: domainId }, data: paidUp })
       const renewal = await tx.domainRenewal.create({
         data: {
           domainId,
@@ -503,6 +765,7 @@ export class DomainsService {
           mode,
           interval,
           priceAmount: row?.priceAmount ?? 0,
+          priceSet: Boolean(row?.priceSetAt),
           ...(includeCost ? { costAmount: row?.costAmount ?? 0 } : {}),
         }
       }),
@@ -542,17 +805,25 @@ export class DomainsService {
     }
     await this.prisma.domainPricing.upsert({
       where: { mode_interval: { mode, interval } },
-      create: { mode, interval, priceAmount },
-      update: { priceAmount },
+      create: { mode, interval, priceAmount, priceSetAt: new Date() },
+      update: { priceAmount, priceSetAt: new Date() },
     })
     this.log.warn(`domain pricing ${mode}/${interval}: price set to ${priceAmount}`)
     return this.pricingList(true)
   }
 
-  /** `priceFor` reads the same table `pricingList` does, just one row, for `request()`'s own snapshot. */
+  /**
+   * `priceFor` reads the same table `pricingList` does, just one row, for
+   * `request()`'s own snapshot. A price nobody ever saved is not "free", it is
+   * "not decided": requests stay closed until an admin sets one (0 included,
+   * on purpose), so a missing row can never quietly hand out domains for nothing.
+   */
   private async priceFor(mode: DomainMode, interval: BillingInterval): Promise<{ priceAmount: number }> {
     const row = await this.prisma.domainPricing.findUnique({ where: { mode_interval: { mode, interval } } })
-    return { priceAmount: row?.priceAmount ?? 0 }
+    if (!row?.priceSetAt) {
+      throw new ValidationError('Domains are not open for requests yet. Please check back soon.')
+    }
+    return { priceAmount: row.priceAmount }
   }
 
   /**
@@ -571,11 +842,12 @@ export class DomainsService {
       select: {
         allowed: true,
         active: true,
+        verifiedAt: true,
         user: { select: { referralCode: true, role: true, status: true } },
       },
     })
 
-    if (!row || !row.allowed || !row.active) return null
+    if (!row || !row.allowed || !row.active || !row.verifiedAt) return null
     if (row.user.role !== 'agent' || row.user.status !== 'active') return null
     return row.user.referralCode
   }
@@ -597,7 +869,8 @@ export class DomainsService {
   }
 }
 
-function toMineView(row: {
+/** Everything `toMineView` reads, so a Prisma row satisfies it without a cast. */
+interface DomainViewRow {
   domain: string
   mode: DomainMode
   allowed: boolean
@@ -609,7 +882,14 @@ function toMineView(row: {
   priceAmount: number
   nextRenewalAt: Date | null
   graceEndsAt: Date | null
-}): MineView {
+  verifyToken: string | null
+  verifiedAt: Date | null
+  lastCheckedAt: Date | null
+  checkNote: string | null
+  suspendedAt: Date | null
+}
+
+function toMineView(row: DomainViewRow, dns: DnsInstructions | null): MineView {
   return {
     domain: row.domain,
     mode: row.mode,
@@ -622,7 +902,26 @@ function toMineView(row: {
     priceAmount: row.priceAmount,
     nextRenewalAt: row.nextRenewalAt?.toISOString() ?? null,
     graceEndsAt: row.graceEndsAt?.toISOString() ?? null,
+    verified: row.verifiedAt !== null,
+    lastCheckedAt: row.lastCheckedAt?.toISOString() ?? null,
+    checkNote: row.checkNote,
+    suspended: row.suspendedAt !== null,
+    // Once it is proven and live there is nothing left to set up.
+    dns: row.active && row.verifiedAt ? null : dns,
   }
+}
+
+function hostOf(url: string | undefined): string | undefined {
+  if (!url) return undefined
+  try {
+    return new URL(url).hostname
+  } catch {
+    return undefined
+  }
+}
+
+function cedisText(pesewas: number): string {
+  return `GHS ${(pesewas / 100).toFixed(2)}`
 }
 
 /** Lower-cased, trimmed, and stripped of a port, a Host header can carry one. */

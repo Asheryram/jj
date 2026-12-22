@@ -135,6 +135,12 @@ function DomainPricingCard() {
           </div>
         ) : (
           <div className="space-y-3">
+            {rows.some((r) => !r.priceSet) && (
+              <Callout tone="warning" title="Some prices were never set">
+                Until a price is saved for a kind and billing period, agents cannot request it. A missing price
+                does not mean free: save 0 if you really mean free.
+              </Callout>
+            )}
             {(['subdomain', 'custom'] as const).map((mode) => (
               <div key={mode} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3.5">
                 <p className="mb-2 text-sm font-semibold text-slate-800 dark:text-slate-100">{MODE_LABEL[mode]}</p>
@@ -148,7 +154,15 @@ function DomainPricingCard() {
                         key={interval}
                         label={`${INTERVAL_LABEL[interval]} (GHS)`}
                         htmlFor={`price-${key}`}
-                        hint={canEditCost && row ? `James's price: ${cedis(row.priceAmount)}` : undefined}
+                        hint={
+                          canEditCost
+                            ? row
+                              ? `James's price: ${cedis(row.priceAmount)}${row.priceSet ? '' : ' (not set yet)'}`
+                              : undefined
+                            : row && !row.priceSet
+                              ? 'Not set yet. Agents cannot request this until you save a price (0 is allowed, on purpose).'
+                              : undefined
+                        }
                       >
                         <TextInput
                           id={`price-${key}`}
@@ -186,12 +200,12 @@ const LEGEND: { term: string; meaning: string }[] = [
   {
     term: 'Mark as live',
     meaning:
-      "Flips an approved domain active straight away, this is what makes it start serving the agent's shop. Usually you won't need this button at all, an approved domain is checked automatically every 6 hours and flips itself live the moment it actually resolves here. Use it only to skip that wait once you've confirmed it yourself.",
+      "Tries to put an approved domain live right now. It only works if the agent has proven the domain is theirs (the DNS record) and the domain is really reaching us; then it charges the agent's first period and switches on together. Otherwise it tells you what is missing. You rarely need it: an approved domain is checked automatically every few hours. Also lifts a suspension.",
   },
   {
     term: 'Suspend',
     meaning:
-      "Takes a live domain offline temporarily, without withdrawing its approval. Reversible with one click, \"Mark as live\" brings it straight back.",
+      "Takes a domain offline on purpose, without withdrawing its approval. It stays off, the automatic check will not switch it back on. \"Mark as live\" lifts it.",
   },
   {
     term: 'Revoke',
@@ -340,7 +354,8 @@ function DomainRow({
   const waiting = row.reviewedAt === null
   const refused = !waiting && !row.allowed
   const live = row.allowed && row.active
-  const approvedNotLive = row.allowed && !row.active
+  const approvedNotLive = row.allowed && !row.active && !row.suspended
+  const suspended = row.allowed && !row.active && row.suspended
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-4">
@@ -363,12 +378,25 @@ function DomainRow({
               </span>
             )}
           </p>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            {row.mode === 'subdomain' ? (
+              'Our own subdomain, nothing to prove.'
+            ) : row.verified ? (
+              <span className="text-emerald-700 dark:text-emerald-400">Ownership proven by DNS.</span>
+            ) : (
+              <span className="font-semibold text-amber-700 dark:text-amber-400">
+                Ownership not proven yet. It cannot go live until the agent's DNS record is found.
+              </span>
+            )}
+            {row.checkNote && !row.active && <> · {row.checkNote}</>}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {waiting && <Badge tone="warning">waiting</Badge>}
           {live && <Badge tone="success">live</Badge>}
           {approvedNotLive && <Badge tone="info">approved, not live</Badge>}
+          {suspended && <Badge tone="warning">suspended</Badge>}
           {refused && <Badge tone="danger">refused</Badge>}
 
           {waiting && (
@@ -381,7 +409,7 @@ function DomainRow({
               </Button>
             </>
           )}
-          {approvedNotLive && (
+          {(approvedNotLive || suspended) && (
             <>
               <Button size="sm" loading={busy} onClick={onGoLive}>
                 Mark as live

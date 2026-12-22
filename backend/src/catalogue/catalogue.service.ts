@@ -135,7 +135,7 @@ export class CatalogueService {
          */
         ...(role === 'agent' || isAdminRole(role) ? { payoutTransferFee: settings.payoutTransferFee } : {}),
         /**
-         * The wildcard root a free subdomain is composed against, e.g.
+         * The wildcard root a subdomain is composed against, e.g.
          * "jkbkdatahub.com" -> "kwame.jkbkdatahub.com", so the request form
          * can preview it live before submitting. Null (not sent) means
          * subdomains are not set up on this server (`PLATFORM_ROOT_DOMAIN`

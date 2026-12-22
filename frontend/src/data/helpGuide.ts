@@ -502,8 +502,8 @@ export const agentGuide: GuideGroup[] = [
         why: 'Point a domain you already own at your shop instead of sharing your /s/ link.',
         steps: [
           'Go to `Shop look` and scroll to the bottom, to **"Your own web address."**',
-          'If you see a choice, pick **"My own domain"** (**"Free subdomain"** instead lets you just pick a label). Type your domain, just the domain itself, like `yourshop.com`, no `https://` or `www`, and choose **Monthly** or **Yearly** billing.',
-          'Click **"Send for approval."** Once approved, add the CNAME record shown on the page (`cname.vercel-dns.com`) at your domain’s registrar. The platform checks every 6 hours and switches it on once it points at us, no need to come back and check. The monthly or yearly price is charged from your balance once it’s live.',
+          'If you see a choice, pick **"My own domain"** (**"Our subdomain"** instead lets you just pick a label). Type your domain, just the domain itself, like `yourshop.com`, no `https://` or `www`, and choose **Monthly** or **Yearly** billing.',
+          'Click **"Send for approval."** The page then shows what to add at your domain’s registrar: a **TXT record** that proves the domain is yours, and a **CNAME record** that points it at us. Add both exactly as shown; DNS can take a while to spread. The platform checks every few hours (or press **"Check now"**) and switches it on once it is proven yours, approved and really reaching us. The monthly or yearly price is charged from your balance at that moment, not before, and the price you get is the price you keep.',
           'Once it’s live, it shows as a real, clickable link on your Dashboard and under "Your own domain" on `Sell & refer`, click the small copy icon beside either to copy it instantly.',
         ],
         notes: [

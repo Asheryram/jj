@@ -646,6 +646,27 @@ function ShopTileStyleCard({
   )
 }
 
+/** One line of the "getting it live" checklist: done, or still to do, with what to do. */
+function SetupStep({ done, title, detail }: { done: boolean; title: string; detail: string }) {
+  return (
+    <li className="flex items-start gap-2.5">
+      <span
+        className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-full ${
+          done
+            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+            : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
+        }`}
+      >
+        {done ? <CheckIcon className="size-3" /> : <ClockIcon className="size-3" />}
+      </span>
+      <span className="text-sm">
+        <span className="font-medium text-slate-800 dark:text-slate-100">{title}</span>
+        <span className="block text-slate-500 dark:text-slate-400">{detail}</span>
+      </span>
+    </li>
+  )
+}
+
 /**
  * An agent's own domain, pointed at their shop instead of a `/s/<code>` link.
  *
@@ -667,6 +688,7 @@ function CustomDomainCard() {
   const [removing, setRemoving] = useState(false)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const [payBusy, setPayBusy] = useState<'balance' | 'paystack' | null>(null)
+  const [checking, setChecking] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -735,7 +757,30 @@ function CustomDomainCard() {
   const priceFor = (m: DomainMode, i: BillingInterval) =>
     prices?.find((p) => p.mode === m && p.interval === i)?.priceAmount ?? 0
   const currentPrice = priceFor(mode, interval)
+  const priceSet = prices?.find((p) => p.mode === mode && p.interval === interval)?.priceSet ?? false
   const preview = label.trim() && domainSubdomainRoot ? `${label.trim().toLowerCase()}.${domainSubdomainRoot}` : ''
+
+  /** Look for the ownership record and try to go live now, instead of waiting for the next automatic pass. */
+  const checkNow = async () => {
+    setChecking(true)
+    try {
+      const result = await api.checkMyDomain()
+      setStatus(result)
+      pushToast(
+        result.active
+          ? { tone: 'success', title: 'Live', detail: `${result.domain} now carries your shop.` }
+          : { tone: 'info', title: 'Checked', detail: result.checkNote ?? 'Not there yet, we keep checking on our own.' },
+      )
+    } catch (caught) {
+      pushToast({
+        tone: 'error',
+        title: 'Could not check',
+        detail: caught instanceof ApiError ? caught.message : 'Try again in a moment.',
+      })
+    } finally {
+      setChecking(false)
+    }
+  }
 
   const submit = async () => {
     if (mode === 'subdomain') {
@@ -832,11 +877,8 @@ function CustomDomainCard() {
     }
   }
 
-  const waiting = status && status.reviewedAt === null
   const live = status && status.allowed && status.active
-  const approvedNotLive = status && status.allowed && !status.active
   const refused = status && !status.allowed && status.reviewedAt !== null
-  const needsDns = Boolean((waiting || approvedNotLive) && status?.mode === 'custom')
   /** Behind on a payment, still serving on borrowed time, or already switched off for it. */
   const behindOnPayment = Boolean(status?.graceEndsAt)
 
@@ -853,19 +895,6 @@ function CustomDomainCard() {
           </div>
         ) : (
           <>
-            {waiting && (
-              <Callout tone="info" title="Waiting to be checked" icon={<ClockIcon className="size-4" />}>
-                You asked for this on {dateTime(status.requestedAt)}. We check that you actually
-                control it before it goes anywhere near your shop.
-              </Callout>
-            )}
-            {approvedNotLive && (
-              <Callout tone="info" title="Approved, not live yet" icon={<ClockIcon className="size-4" />}>
-                {status.mode === 'subdomain'
-                  ? 'Approved, this goes live any moment now.'
-                  : "Approved. We check every 6 hours for whether it's pointed at us yet and switch it on the moment it is, no need to come back and check yourself."}
-              </Callout>
-            )}
             {live && !behindOnPayment && (
               <Callout tone="success" title="Live" icon={<CheckIcon className="size-4" />}>
                 {status.domain} carries your shop now, the same as your /s/ link. Renews{' '}
@@ -904,17 +933,79 @@ function CustomDomainCard() {
               </Callout>
             )}
 
-            {needsDns && (
-              <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-700 p-3.5">
+            {status && !refused && !live && !behindOnPayment && !status.suspended && (
+              <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-700 p-3.5">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                  Point your domain at us
+                  Getting {status.domain} live
                 </p>
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  At your domain's registrar, add this record. It can take a while to take effect
-                  after you save it.
-                </p>
-                <CopyField label="CNAME record" value="cname.vercel-dns.com" mono />
+                <ol className="space-y-2">
+                  <SetupStep
+                    done={status.allowed}
+                    title="Approved"
+                    detail={status.allowed ? 'Done.' : `Sent ${dateTime(status.requestedAt)}, waiting for a review.`}
+                  />
+                  {status.mode === 'custom' && (
+                    <SetupStep
+                      done={status.verified}
+                      title="Prove the domain is yours"
+                      detail={
+                        status.verified
+                          ? 'Done.'
+                          : 'Add the record below at your domain registrar. Anyone can type a domain in, this is how we know it is yours.'
+                      }
+                    />
+                  )}
+                  <SetupStep
+                    done={status.active}
+                    title="Point it at us"
+                    detail="Add the second record below. We switch it on the moment it reaches us, and charge the first period then, not before."
+                  />
+                </ol>
+
+                {status.dns && !status.verified && (
+                  <div className="space-y-2">
+                    <CopyField label={`TXT record, host`} value={status.dns.txt.host} mono />
+                    <CopyField label="TXT record, value" value={status.dns.txt.value} mono />
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Full name, if your registrar asks for it: {status.dns.txt.name}
+                    </p>
+                  </div>
+                )}
+                {status.dns && (
+                  <div className="space-y-2">
+                    <CopyField label={`${status.dns.point.type} record, host`} value={status.dns.point.host} mono />
+                    <CopyField label={`${status.dns.point.type} record, points to`} value={status.dns.point.value} mono />
+                    {status.dns.point.bare && status.dns.point.type === 'CNAME' && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Some registrars will not take a CNAME on a bare domain. If yours refuses, use its
+                        ALIAS or ANAME option, or send www.{status.domain} as your domain instead.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {status.checkNote && (
+                  <Callout tone="warning" icon={<AlertIcon className="size-4" />}>
+                    {status.checkNote}
+                  </Callout>
+                )}
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button size="sm" variant="outline" loading={checking} onClick={() => void checkNow()}>
+                    Check now
+                  </Button>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {status.lastCheckedAt ? `Last checked ${dateTime(status.lastCheckedAt)}. ` : ''}
+                    DNS changes can take a while to spread, we also check on our own every few hours.
+                  </span>
+                </div>
               </div>
+            )}
+
+            {status?.suspended && !status.active && (
+              <Callout tone="warning" title="Switched off" icon={<AlertIcon className="size-4" />}>
+                This domain was switched off by an admin and will not come back on its own. Contact support
+                if you think that is a mistake.
+              </Callout>
             )}
 
             {!status && (
@@ -922,7 +1013,7 @@ function CustomDomainCard() {
                 {domainSubdomainRoot && (
                   <Segmented
                     options={[
-                      { value: 'subdomain', label: 'Free subdomain' },
+                      { value: 'subdomain', label: 'Our subdomain' },
                       { value: 'custom', label: 'My own domain' },
                     ]}
                     value={mode}
@@ -980,22 +1071,25 @@ function CustomDomainCard() {
                 </Field>
 
                 <Callout tone="info" icon={<GlobeIcon className="size-4" />}>
-                  {currentPrice > 0
-                    ? `${cedis(currentPrice)} ${interval}, charged from your balance once this is approved and live, and again every ${interval === 'monthly' ? 'month' : 'year'} after that.`
-                    : 'Free for now, nothing is charged.'}
+                  {!priceSet
+                    ? 'Domains are not open for requests yet. Please check back soon.'
+                    : currentPrice > 0
+                      ? `${cedis(currentPrice)} ${interval}, charged from your balance only once this is approved, proven yours and actually reaching us, then again every ${interval === 'monthly' ? 'month' : 'year'}. The price you get now is the price you keep.`
+                      : 'Free, nothing is charged.'}
                 </Callout>
               </>
             )}
 
             {status && (
               <Callout tone="info" icon={<GlobeIcon className="size-4" />}>
-                Asking for a different domain replaces this one, only one can be live for your
-                shop at a time.
+                {status.active
+                  ? 'Only one domain can carry your shop. To use a different one, remove this one first.'
+                  : 'Asking for a different domain replaces this one, only one can be set up for your shop at a time.'}
               </Callout>
             )}
 
             <div className="flex gap-2">
-              <Button block loading={busy} onClick={() => void submit()}>
+              <Button block loading={busy} disabled={!status && !priceSet} onClick={() => void submit()}>
                 {status ? 'Send again' : 'Send for approval'}
               </Button>
               {status && (
