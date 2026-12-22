@@ -124,7 +124,7 @@ function DomainPricingCard() {
         title="Domain pricing"
         subtitle={
           canEditCost
-            ? "Your own wholesale cost. James's price must clear it."
+            ? "Your own wholesale cost, and the price an agent pays. The price must not be below the cost."
             : "What an agent pays. Must clear Asher's own cost."
         }
       />
@@ -145,37 +145,52 @@ function DomainPricingCard() {
               <div key={mode} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3.5">
                 <p className="mb-2 text-sm font-semibold text-slate-800 dark:text-slate-100">{MODE_LABEL[mode]}</p>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {(['monthly', 'yearly'] as const).map((interval) => {
+                  {(['monthly', 'yearly'] as const).flatMap((interval) => {
                     const row = rows.find((r) => r.mode === mode && r.interval === interval)
-                    const field = canEditCost ? 'cost' : 'price'
-                    const key = `${mode}:${interval}:${field}`
-                    return (
-                      <Field
-                        key={interval}
-                        label={`${INTERVAL_LABEL[interval]} (GHS)`}
-                        htmlFor={`price-${key}`}
-                        hint={
-                          canEditCost
-                            ? row
-                              ? `James's price: ${cedis(row.priceAmount)}${row.priceSet ? '' : ' (not set yet)'}`
-                              : undefined
-                            : row && !row.priceSet
-                              ? 'Not set yet. Agents cannot request this until you save a price (0 is allowed, on purpose).'
-                              : undefined
-                        }
-                      >
-                        <TextInput
-                          id={`price-${key}`}
-                          inputMode="decimal"
-                          value={drafts[key] ?? '0.00'}
-                          disabled={savingKey === key}
-                          onChange={(event) =>
-                            setDrafts((prev) => ({ ...prev, [key]: event.target.value.replace(/[^0-9.]/g, '') }))
+                    // Asher (superadmin) sets the cost AND can set the price; James (admin) only the price.
+                    const fields: ('cost' | 'price')[] = isSuperadmin ? ['cost', 'price'] : ['price']
+                    return fields.map((field) => {
+                      const key = `${mode}:${interval}:${field}`
+                      const unset = field === 'price' && row && !row.priceSet
+                      return (
+                        <Field
+                          key={key}
+                          label={`${INTERVAL_LABEL[interval]} ${field} (GHS)`}
+                          htmlFor={`price-${key}`}
+                          hint={
+                            unset
+                              ? 'Not set yet. Agents cannot request this until you save it (0 is allowed, on purpose).'
+                              : field === 'cost'
+                                ? 'Your own wholesale cost. The price must not be below it.'
+                                : undefined
                           }
-                          onBlur={() => void save(mode, interval, field)}
-                        />
-                      </Field>
-                    )
+                        >
+                          <div className="flex gap-2">
+                            <TextInput
+                              id={`price-${key}`}
+                              inputMode="decimal"
+                              value={drafts[key] ?? '0.00'}
+                              disabled={savingKey === key}
+                              onChange={(event) =>
+                                setDrafts((prev) => ({ ...prev, [key]: event.target.value.replace(/[^0-9.]/g, '') }))
+                              }
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') void save(mode, interval, field)
+                              }}
+                            />
+                            <Button
+                              size="sm"
+                              variant={unset ? 'primary' : 'outline'}
+                              className="shrink-0"
+                              loading={savingKey === key}
+                              onClick={() => void save(mode, interval, field)}
+                            >
+                              Save
+                            </Button>
+                          </div>
+                        </Field>
+                      )
+                    })
                   })}
                 </div>
               </div>
