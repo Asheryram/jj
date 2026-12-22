@@ -6,9 +6,9 @@ import { DomainError, ValidationError } from '../common/domain-errors'
 import { MailerService } from '../mail/mailer.service'
 import { PrismaService } from '../prisma/prisma.service'
 import { ISSUE_KINDS } from './issue-kinds'
-import { samePhone, supportMail, type IssueReport, type OrderLookup } from './support-mail'
+import { samePhone, supportBrief, supportMail, type IssueReport, type OrderLookup } from './support-mail'
 
-export { supportMail, type IssueReport, type OrderFacts, type OrderLookup } from './support-mail'
+export { supportBrief, supportMail, type IssueReport, type OrderFacts, type OrderLookup } from './support-mail'
 
 export const DEFAULT_SUPPORT_INBOX = 'support@jkbkdatahub.com'
 
@@ -48,13 +48,8 @@ export class SupportService {
     }
 
     const lookup = await this.verifiedOrder(input, user)
-    const mail = supportMail(this.inbox, input, user, {
-      lookup,
-      adminLink:
-        lookup.state === 'found'
-          ? appUrl(this.config, `/admin/orders?ref=${encodeURIComponent(lookup.order.reference)}`)
-          : undefined,
-    })
+    // The ticket holds only what the customer said: Desk quotes it back to them in every reply.
+    const mail = supportMail(this.inbox, input, user)
     const result = await this.mailer.send(mail)
 
     /**
@@ -73,7 +68,33 @@ export class SupportService {
     }
 
     this.log.log(`support report (${input.kind}) from ${input.phone} sent to ${this.inbox}`)
+
+    // What we know about the order and how to reach them, for staff only. A
+    // side effect: the report is already with support, so a failure here is
+    // logged and never shown to the customer.
+    const recipients = this.briefRecipients
+    if (recipients.length === 0) {
+      this.log.warn('SUPPORT_BRIEF_TO is not set, so no staff brief was sent for this report')
+    }
+    for (const to of recipients) {
+      const brief = supportBrief(to, input, user, {
+        lookup,
+        adminLink:
+          lookup.state === 'found'
+            ? appUrl(this.config, `/admin/orders?ref=${encodeURIComponent(lookup.order.reference)}`)
+            : undefined,
+      })
+      await this.mailer.send(brief).catch((error: unknown) => this.log.warn(`staff brief to ${to} failed: ${String(error)}`))
+    }
     return { sent: true }
+  }
+
+  /** SUPPORT_BRIEF_TO, comma separated: who gets the order details and call buttons. Never the help desk address. */
+  get briefRecipients(): string[] {
+    return (this.config.get<string>('SUPPORT_BRIEF_TO') ?? '')
+      .split(',')
+      .map((v) => v.trim())
+      .filter((v) => v && v.toLowerCase() !== this.inbox.toLowerCase())
   }
 
   /**
