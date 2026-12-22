@@ -1743,6 +1743,18 @@ export const api = {
       auth: false,
     }),
 
+  /**
+   * Is this number on the network this bundle is for? Only `mismatch` should
+   * stop a buyer: `unknown` covers every case where the lookup could not say
+   * (out of credit, down, unsure), and the sale carries on.
+   */
+  checkNetwork: (productId: string, recipient: string) =>
+    request<
+      | { status: 'unknown' }
+      | { status: 'match'; network: Network }
+      | { status: 'mismatch'; network: Network; expected: Network }
+    >('/orders/check-network', { method: 'POST', body: { productId, recipient }, auth: false }),
+
   /** The caller's most recent orders; `limit` defaults to the server's 100. */
   orders: (limit?: number) => request<Order[]>(limit ? `/orders?limit=${limit}` : '/orders'),
   /** The signed-in user's own orders, one page at a time. */
