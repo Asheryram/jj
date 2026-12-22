@@ -9,9 +9,10 @@ import { ReconcilerService } from '../supplier/reconciler.service'
 import { ApprovalsService } from './approvals.service'
 import { RefundsService } from './refunds.service'
 import { PaymentsModule } from '../payments/payments.module'
+import { NumbersModule } from '../numbers/numbers.module'
 
 @Module({
-  imports: [SupplierModule, FulfilmentModule, PaymentsModule],
+  imports: [SupplierModule, FulfilmentModule, PaymentsModule, NumbersModule],
   // The provider webhooks and reconciler live here rather than in a module of
   // their own: both settle orders, and settlement is FulfilmentService's job.
   // Splitting them out would mean exporting the ledger writer, which is exactly

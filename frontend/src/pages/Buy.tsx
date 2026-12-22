@@ -6,7 +6,7 @@ import { api } from '../lib/api'
 import { checkoutTotal } from '../lib/pricing'
 import { cedis, dateTime } from '../lib/format'
 import { checkPhone, prettyPhone } from '../lib/networks'
-import type { Order, OrderSplit } from '../data/types'
+import type { Network, Order, OrderSplit } from '../data/types'
 import { CATEGORY_META } from '../components/categories'
 import { isAdmin } from '../lib/roles'
 import { SeasonalCelebration } from '../components/SeasonalMoments'
@@ -121,6 +121,8 @@ export default function Buy() {
   const [needsSetup, setNeedsSetup] = useState(false)
   /** The provider could not be asked, and the number is new to us: try again shortly. */
   const [needsRetry, setNeedsRetry] = useState(false)
+  /** The number is on a different network from this bundle. The one answer that stops a sale. */
+  const [wrongNetwork, setWrongNetwork] = useState<Network | null>(null)
 
   const placed = useMemo(
     () => (orderId ? orders.find((o) => o.id === orderId) : undefined),
@@ -354,6 +356,7 @@ export default function Buy() {
                 onChange={(event) => {
                   setRecipient(event.target.value)
                   setNeedsSetup(false)
+                  setWrongNetwork(null)
                 }}
                 onBlur={() => setTouched(true)}
                 className="text-lg tracking-wide"
@@ -422,6 +425,15 @@ export default function Buy() {
               setChecking(true)
               setNeedsSetup(false)
               setNeedsRetry(false)
+              setWrongNetwork(null)
+              // Which network the number is really on, so a Telecel number is
+              // not sold an MTN bundle. Only a definite "different network"
+              // stops anything: no answer (out of credit, down, unsure) lets the
+              // buyer carry on, relying on the network they chose.
+              const network = api
+                .checkNetwork(product.id, check.phone)
+                .then((found) => (found.status === 'mismatch' ? found.network : null))
+                .catch(() => null)
               void api
                 .verifyRecipient(product.id, check.phone)
                 .then((result) => {
@@ -430,14 +442,26 @@ export default function Buy() {
                   setNeedsRetry(refused && Boolean(result.retry))
                 })
                 .catch(() => undefined)
-                .finally(() => {
+                .then(() => network)
+                .then((mismatch) => {
+                  setWrongNetwork(mismatch)
                   setChecking(false)
-                  setStep(2)
+                  if (!mismatch) setStep(2)
                 })
             }}
           >
             Continue
           </Button>
+
+          {wrongNetwork && (
+            <Callout tone="danger" className="mt-3" icon={<AlertIcon className="size-4" />}>
+              That number is on {wrongNetwork}, but this is {product.network ? `an ${product.network}` : 'a different network'}{' '}
+              bundle. It would not arrive. Pick a {wrongNetwork} bundle instead, or check the number.{' '}
+              <Link to={shopPath('/')} className="font-semibold underline">
+                Choose a bundle
+              </Link>
+            </Callout>
+          )}
 
           {!session && (
             <p className="mt-3 text-center text-sm text-slate-500 dark:text-slate-400">

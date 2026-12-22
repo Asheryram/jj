@@ -8,6 +8,8 @@ import { OrdersService } from './orders.service'
 import { ReconcilerService } from '../supplier/reconciler.service'
 import { FulfilmentService } from './fulfilment.service'
 import { RefundsService } from './refunds.service'
+import { NumberNetworkService } from '../numbers/number-network.service'
+import { PrismaService } from '../prisma/prisma.service'
 import {
   AcknowledgeConflictDto,
   PlaceOrderDto,
@@ -28,6 +30,8 @@ export class OrdersController {
     private readonly reconciler: ReconcilerService,
     private readonly fulfilment: FulfilmentService,
     private readonly refunds: RefundsService,
+    private readonly numbers: NumberNetworkService,
+    private readonly prisma: PrismaService,
   ) {}
 
   /**
@@ -67,6 +71,28 @@ export class OrdersController {
   @Throttle({ burst: { limit: 20, ttl: 60_000 }, grind: { limit: 120, ttl: 900_000 } })
   verifyRecipient(@Body() dto: VerifyRecipientDto) {
     return this.orders.verifyRecipient(dto.productId, dto.recipient)
+  }
+
+  /**
+   * Is this number on the network the bundle is for? Asked as the buyer moves
+   * on from the number, so a wrong-network purchase is stopped before payment.
+   *
+   * `mismatch` is the only answer that stops anything. Every other outcome
+   * (the lookup is out of credit, down, unsure, or the product has no network)
+   * is `unknown` and the sale carries on. Public and rate-limited: each fresh
+   * lookup costs credit.
+   */
+  @Post('check-network')
+  @UseGuards(LoginThrottleGuard)
+  @Throttle({ burst: { limit: 10, ttl: 60_000 }, grind: { limit: 60, ttl: 900_000 } })
+  async checkNetwork(@Body() dto: VerifyRecipientDto) {
+    const product = await this.prisma.product.findUnique({ where: { id: dto.productId }, select: { network: true } })
+    if (!product?.network) return { status: 'unknown' as const }
+    const found = await this.numbers.lookup(dto.recipient)
+    if (found.kind !== 'network') return { status: 'unknown' as const }
+    return found.network === product.network
+      ? { status: 'match' as const, network: found.network }
+      : { status: 'mismatch' as const, network: found.network, expected: product.network }
   }
 
   /** FR-4.9, reference plus phone number, no account needed. */
