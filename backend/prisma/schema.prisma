@@ -243,7 +243,7 @@ model User {
   branding              Branding?
   brandingRequests      BrandingRequest[]
   setupTokens           SetupToken[]
-  customDomain          CustomDomain?
+  customDomains         CustomDomain[]
   ledgerEntries         LedgerEntry[]
   feedbackReports       FeedbackReport[]
   announcementsReceived AnnouncementRecipient[]
@@ -1386,7 +1386,10 @@ model BrandingRequest {
 model CustomDomain {
   id String @id @default(uuid())
 
-  userId String @unique @map("user_id")
+  /// An agent may hold one domain of each kind: a platform subdomain AND a
+  /// domain of their own (`@@unique([userId, mode])` below), each approved,
+  /// proven, billed and renewed on its own.
+  userId String @map("user_id")
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   domain String @unique
@@ -1460,6 +1463,7 @@ model CustomDomain {
 
   renewals DomainRenewal[]
 
+  @@unique([userId, mode])
   @@map("custom_domains")
 }
 

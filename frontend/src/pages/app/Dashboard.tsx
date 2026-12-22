@@ -6,6 +6,7 @@ import { sellLinkFor } from '../../lib/origin'
 import { useShopPath } from '../../lib/shopPath'
 import { cedis, dateTime, trendText } from '../../lib/format'
 import { api, type MyDomainStatus } from '../../lib/api'
+import { primaryDomain } from '../../lib/domains'
 import { Sparkline } from '../../components/charts'
 import {
   Button,
@@ -79,8 +80,8 @@ export default function Dashboard() {
     if (!isAgent) return
     let live = true
     api
-      .myDomain()
-      .then((result) => live && setDomain(result))
+      .myDomains()
+      .then((result) => live && setDomain(primaryDomain(result)))
       .catch(() => undefined)
     return () => {
       live = false

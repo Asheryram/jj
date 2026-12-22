@@ -509,8 +509,8 @@ export const agentGuide: GuideGroup[] = [
         notes: [
           {
             tone: 'info',
-            title: 'Only one at a time',
-            body: 'Asking for a different domain replaces the one you already have, only one can carry your shop at once.',
+            title: 'One of each kind',
+            body: 'You can have one subdomain and one domain of your own at the same time, each billed and renewed separately. Within a kind, to use a different one, remove the current one first.',
           },
         ],
       },

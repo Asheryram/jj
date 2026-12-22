@@ -298,7 +298,7 @@ export default function ShopBranding() {
           </div>
 
           <div data-tour="agent-look-domain">
-            <CustomDomainCard />
+            <DomainCards />
           </div>
         </>
       )}
@@ -668,18 +668,47 @@ function SetupStep({ done, title, detail }: { done: boolean; title: string; deta
 }
 
 /**
- * An agent's own domain, pointed at their shop instead of a `/s/<code>` link.
+ * The agent's addresses, one section per kind: a subdomain we host for them
+ * and a domain of their own. They can hold one of each at the same time, and
+ * each is approved, proven, billed and renewed separately; this just stacks
+ * the two and lets a change in one (a Paystack return, say) refresh both.
+ */
+function DomainCards() {
+  const { domainSubdomainRoot } = useStore()
+  const [version, setVersion] = useState(0)
+  const bump = useCallback(() => setVersion((v) => v + 1), [])
+  return (
+    <>
+      {domainSubdomainRoot && <DomainSlot fixedMode="subdomain" reloadKey={version} onChanged={bump} />}
+      <DomainSlot fixedMode="custom" reloadKey={version} onChanged={bump} handlesReturn />
+    </>
+  )
+}
+
+/**
+ * One kind of domain, pointed at the agent's shop instead of a `/s/<code>` link.
  *
  * Separate from the branding form above and submitted on its own: a domain
  * change is a different kind of review (verifying ownership, not taste), and
  * the two have no reason to succeed or fail together.
  */
-function CustomDomainCard() {
+function DomainSlot({
+  fixedMode,
+  reloadKey,
+  onChanged,
+  handlesReturn = false,
+}: {
+  fixedMode: DomainMode
+  reloadKey: number
+  onChanged: () => void
+  /** Exactly one slot confirms a Paystack return, or the same payment would be confirmed twice. */
+  handlesReturn?: boolean
+}) {
   const { pushToast, domainSubdomainRoot } = useStore()
+  const mode = fixedMode
   const [searchParams, setSearchParams] = useSearchParams()
   const [status, setStatus] = useState<MyDomainStatus | null | undefined>(undefined)
   const [prices, setPrices] = useState<DomainPrice[] | null>(null)
-  const [mode, setMode] = useState<DomainMode>(domainSubdomainRoot ? 'subdomain' : 'custom')
   const [interval, setBillingInterval] = useState<BillingInterval>('monthly')
   const [label, setLabel] = useState('')
   const [domain, setDomain] = useState('')
@@ -692,11 +721,11 @@ function CustomDomainCard() {
 
   const load = useCallback(async () => {
     try {
-      const [result, priceRows] = await Promise.all([api.myDomain(), api.domainPricing()])
+      const [list, priceRows] = await Promise.all([api.myDomains(), api.domainPricing()])
+      const result = list.find((d) => d.mode === mode) ?? null
       setStatus(result)
       setPrices(priceRows)
       if (result) {
-        setMode(result.mode)
         setBillingInterval(result.billingInterval)
         if (result.mode === 'custom') setDomain(result.domain)
         else setLabel(result.domain.split('.')[0])
@@ -704,11 +733,11 @@ function CustomDomainCard() {
     } catch {
       setStatus(null)
     }
-  }, [])
+  }, [mode])
 
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, reloadKey])
 
   // Back from Paystack, `PLATFORM_ROOT_DOMAIN` composed this exact
   // `callbackUrl` in `DomainRenewalsService.startPaystackPayment`. A fresh
@@ -717,7 +746,7 @@ function CustomDomainCard() {
   const confirming = useRef(false)
   useEffect(() => {
     const reference = searchParams.get('domainPayment')
-    if (!reference || confirming.current) return
+    if (!handlesReturn || !reference || confirming.current) return
     confirming.current = true
     api
       .confirmDomainPaystackPayment(reference)
@@ -744,7 +773,7 @@ function CustomDomainCard() {
                   detail: 'If money left your account for this, contact support before paying again.',
                 },
         )
-        void load()
+        onChanged()
       })
       .catch(() => pushToast({ tone: 'error', title: 'Could not confirm that payment.' }))
       .finally(() => {
@@ -764,7 +793,7 @@ function CustomDomainCard() {
   const checkNow = async () => {
     setChecking(true)
     try {
-      const result = await api.checkMyDomain()
+      const result = await api.checkMyDomain(mode)
       setStatus(result)
       pushToast(
         result.active
@@ -816,7 +845,7 @@ function CustomDomainCard() {
   const remove = async () => {
     setRemoving(true)
     try {
-      await api.removeDomain()
+      await api.removeDomain(mode)
       setStatus(null)
       setDomain('')
       setLabel('')
@@ -840,7 +869,7 @@ function CustomDomainCard() {
   const payByBalance = async () => {
     setPayBusy('balance')
     try {
-      const result = await api.payDomainByBalance()
+      const result = await api.payDomainByBalance(mode)
       if (result.ok) {
         pushToast({ tone: 'success', title: 'Paid', detail: 'Your domain is caught up.' })
         await load()
@@ -865,7 +894,7 @@ function CustomDomainCard() {
   const payByPaystack = async () => {
     setPayBusy('paystack')
     try {
-      const result = await api.startDomainPaystackPayment()
+      const result = await api.startDomainPaystackPayment(mode)
       window.location.href = result.authorizationUrl
     } catch (caught) {
       pushToast({
@@ -882,11 +911,18 @@ function CustomDomainCard() {
   /** Behind on a payment, still serving on borrowed time, or already switched off for it. */
   const behindOnPayment = Boolean(status?.graceEndsAt)
 
+  // Subdomains switched off on this server: nothing to show unless one already exists.
+  if (mode === 'subdomain' && !domainSubdomainRoot && !status) return null
+
   return (
     <Card className="mt-3">
       <CardHead
-        title="Your own web address"
-        subtitle="A subdomain we host for you, or a domain you already own, either way it's billed and reviewed the same."
+        title={mode === 'subdomain' ? 'Your subdomain' : 'Your own domain'}
+        subtitle={
+          mode === 'subdomain'
+            ? `An address we host for you under ${domainSubdomainRoot ?? 'our domain'}, nothing to set up at a registrar.`
+            : 'A domain you already own, pointed at your shop. You can have this and a subdomain at the same time.'
+        }
       />
       <div className="space-y-4 p-4 sm:p-5">
         {status === undefined ? (
@@ -1010,17 +1046,6 @@ function CustomDomainCard() {
 
             {!status && (
               <>
-                {domainSubdomainRoot && (
-                  <Segmented
-                    options={[
-                      { value: 'subdomain', label: 'Our subdomain' },
-                      { value: 'custom', label: 'My own domain' },
-                    ]}
-                    value={mode}
-                    onChange={setMode}
-                  />
-                )}
-
                 {mode === 'subdomain' && domainSubdomainRoot ? (
                   <Field
                     label="Pick a label"
@@ -1083,23 +1108,28 @@ function CustomDomainCard() {
             {status && (
               <Callout tone="info" icon={<GlobeIcon className="size-4" />}>
                 {status.active
-                  ? 'Only one domain can carry your shop. To use a different one, remove this one first.'
-                  : 'Asking for a different domain replaces this one, only one can be set up for your shop at a time.'}
+                  ? `You can hold one ${mode === 'subdomain' ? 'subdomain' : 'domain of your own'} at a time. To use a different one, remove this one first.`
+                  : `Asking for a different ${mode === 'subdomain' ? 'subdomain' : 'domain'} replaces this request. Your other kind of address, if you have one, is not affected.`}
               </Callout>
             )}
 
             <div className="flex gap-2">
-              <Button block loading={busy} disabled={!status && !priceSet} onClick={() => void submit()}>
-                {status ? 'Send again' : 'Send for approval'}
-              </Button>
+              {/* Sending again only means something for a refused request; for a live or
+                  waiting one it would do nothing, so it is not offered. */}
+              {(!status || refused) && (
+                <Button block loading={busy} disabled={!status && !priceSet} onClick={() => void submit()}>
+                  {status ? 'Send again' : 'Send for approval'}
+                </Button>
+              )}
               {status && (
                 <Button
                   variant="outline"
-                  className="shrink-0"
+                  className={status && !refused ? 'w-full' : 'shrink-0'}
                   onClick={() => setConfirmingRemove(true)}
                   aria-label="Remove domain"
                 >
                   <XIcon className="size-4" />
+                  {status && !refused && <span className="ml-1.5">Remove this {mode === 'subdomain' ? 'subdomain' : 'domain'}</span>}
                 </Button>
               )}
             </div>
@@ -1111,7 +1141,8 @@ function CustomDomainCard() {
         <div className="space-y-4">
           <Callout tone="warning" title="What happens next">
             {status?.domain} stops carrying your shop right away, live or not, and its billing
-            stops too. You go back to sharing your /s/ link, and can send a domain again any time.
+            stops too. Your shop stays at your /s/ link (and at your other address, if you have one),
+            and you can send a domain again any time.
           </Callout>
           <div className="flex gap-2">
             <Button block variant="danger" loading={removing} onClick={() => void remove()}>
