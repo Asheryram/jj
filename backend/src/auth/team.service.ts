@@ -80,7 +80,9 @@ export class TeamService {
   async createAdmin(
     input: { name: string; email: string; phone: string; confirmExisting?: boolean },
     invitedBy?: string,
+    role: 'admin' | 'support' = 'admin',
   ) {
+    const label = role === 'admin' ? 'an admin' : 'a support'
     const email = input.email.trim().toLowerCase()
 
     /**
@@ -97,13 +99,13 @@ export class TeamService {
     })
 
     const alreadyAdmin = await this.prisma.user.findFirst({
-      where: { email, role: 'admin' },
+      where: { email, role },
       select: { id: true },
     })
     if (alreadyAdmin) {
       throw new ConflictError(
         'EMAIL_IN_USE',
-        `${email} already has an admin profile. Send them a new sign-in link instead of creating a second one.`,
+        `${email} already has ${label} profile. Send them a new sign-in link instead of creating a second one.`,
       )
     }
 
@@ -118,7 +120,7 @@ export class TeamService {
       throw new ConflictError(
         'EXISTING_ACCOUNT',
         `${email} already belongs to ${owner.name} (${roles.map((r) => r.role).join(', ')}). ` +
-          'Confirm to give that same person an admin profile.',
+          `Confirm to give that same person ${label} profile.`,
       )
     }
 
@@ -150,16 +152,16 @@ export class TeamService {
         // for. `login` compares against a dummy hash when it is null, so the
         // account simply cannot be signed into yet.
         passwordHash: null,
-        role: 'admin',
-        // Admins do not sell, so this is only an identifier. Kept unique and
+        role,
+        // Staff do not sell, so this is only an identifier. Kept unique and
         // obviously not a sell code.
-        referralCode: `ADM${randomBytes(3).toString('hex').toUpperCase()}`,
+        referralCode: `${role === 'admin' ? 'ADM' : 'SUP'}${randomBytes(3).toString('hex').toUpperCase()}`,
         status: 'active',
       },
     })
 
     if (owner) {
-      this.log.log(`admin profile added to the existing account ${email}, no link needed`)
+      this.log.log(`${role} profile added to the existing account ${email}, no link needed`)
       return {
         id: created.id,
         email,
@@ -175,7 +177,7 @@ export class TeamService {
       'setup',
       invitedBy,
     )
-    this.log.log(`admin ${email} created; setup link ${sent ? 'emailed' : 'issued but not emailed'}`)
+    this.log.log(`${role} ${email} created; setup link ${sent ? 'emailed' : 'issued but not emailed'}`)
 
     // The link is returned whether or not it was emailed. When mail is not
     // working the superadmin is the delivery channel, and needs to be told that
@@ -202,7 +204,7 @@ export class TeamService {
       where: { id: userId },
       select: { id: true, email: true, role: true, passwordHash: true },
     })
-    if (!user || (user.role !== 'admin' && user.role !== 'superadmin')) {
+    if (!user || (user.role !== 'admin' && user.role !== 'superadmin' && user.role !== 'support')) {
       throw new NotFoundError('We could not find that account.')
     }
 
@@ -257,7 +259,7 @@ export class TeamService {
     // The platform team's own accounts only. Restoring through here used to
     // activate any user, including an agent application nobody had decided,
     // skipping the applications step; agents have their own screens.
-    if (user.role !== 'admin' && user.role !== 'superadmin') {
+    if (user.role !== 'admin' && user.role !== 'superadmin' && user.role !== 'support') {
       throw new ValidationError(
         'Agents are suspended and restored under Users, and applications are decided under Agent applications.',
       )

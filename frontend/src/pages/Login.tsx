@@ -4,7 +4,7 @@ import { useStore } from '../state/store'
 import { useRegisterPath, useShopPath } from '../lib/shopPath'
 import { Button, Callout, Card, Field, TextInput } from '../components/ui'
 import { AlertIcon } from '../components/icons'
-import { isAdmin } from '../lib/roles'
+import { homePathFor } from '../lib/roles'
 
 /**
  * FR-1.3.
@@ -48,7 +48,7 @@ export default function Login() {
       // catches that on arrival and redirects home itself, so there is
       // nothing to validate here.
       const from = (location.state as { from?: string } | null)?.from
-      navigate(from && from !== '/login' ? from : isAdmin(session.role) ? '/admin' : '/app', { replace: true })
+      navigate(from && from !== '/login' ? from : homePathFor(session.role), { replace: true })
     } catch (caught) {
       // The API's message is already written for this reader (NFR-4.3).
       setError(

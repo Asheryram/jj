@@ -21,6 +21,26 @@ export const DEFAULT_SUPPORT_INBOX = 'support@jkbkdatahub.com'
  * the help desk does not already do. (`FeedbackReport` is the in-app queue,
  * and it is for agents talking to admin about the app itself.)
  */
+/**
+ * What support may know about an order. Never the voucher serial or PIN, and
+ * nothing about money beyond the price the customer paid.
+ */
+export const ORDER_FACTS_SELECT = {
+  reference: true,
+  productName: true,
+  network: true,
+  recipient: true,
+  salePrice: true,
+  status: true,
+  refunded: true,
+  buyerPhone: true,
+  buyerUserId: true,
+  soldByCode: true,
+  soldByAgentName: true,
+  createdAt: true,
+  completedAt: true,
+} as const
+
 @Injectable()
 export class SupportService {
   private readonly log = new Logger(SupportService.name)
@@ -69,11 +89,11 @@ export class SupportService {
 
     this.log.log(`support report (${input.kind}) from ${input.phone} sent to ${this.inbox}`)
 
-    // What we know about the order and how to reach them, for staff only. A
-    // side effect: the report is already with support, so nothing here may
-    // fail the request.
+    // The team's working copy, then the staff brief. The report is already with
+    // support, so nothing from here on may fail the request.
     try {
       const assignee = await this.nextOnDuty()
+      const ticket = await this.createTicket(input, user, lookup, assignee)
       const recipients = assignee ? [assignee.email] : this.briefRecipients
       if (recipients.length === 0) {
         this.log.warn('nobody is on support duty and SUPPORT_BRIEF_TO is not set, so no staff brief was sent')
@@ -82,10 +102,7 @@ export class SupportService {
         const brief = supportBrief(to, input, user, {
           lookup,
           assignedTo: assignee?.name,
-          adminLink:
-            lookup.state === 'found'
-              ? appUrl(this.config, `/admin/orders?ref=${encodeURIComponent(lookup.order.reference)}`)
-              : undefined,
+          deskLink: ticket ? appUrl(this.config, `/desk/${ticket.id}`) : undefined,
         })
         await this.mailer.send(brief).catch((error: unknown) => this.log.warn(`staff brief to ${to} failed: ${String(error)}`))
       }
@@ -95,6 +112,35 @@ export class SupportService {
     return { sent: true }
   }
 
+  /** The team's own copy of the report. A failure is logged, never shown to the customer. */
+  private async createTicket(
+    input: IssueReport,
+    user: AuthUser | undefined,
+    lookup: OrderLookup,
+    assignee: { id: string } | null,
+  ) {
+    try {
+      return await this.prisma.supportTicket.create({
+        data: {
+          kind: input.kind,
+          name: input.name.trim(),
+          phone: input.phone,
+          email: input.email?.trim() || null,
+          message: input.message.trim(),
+          reference: input.reference?.trim().toUpperCase() || null,
+          verifiedBy: lookup.state === 'found' ? lookup.verifiedBy : null,
+          shop: input.shop ?? null,
+          reporterUserId: user?.id ?? null,
+          ...(assignee ? { assignedToId: assignee.id, assignedAt: new Date() } : {}),
+        },
+        select: { id: true },
+      })
+    } catch (error) {
+      this.log.error(`could not save the support ticket: ${String(error)}`)
+      return null
+    }
+  }
+
   /**
    * The next person on duty, in turn: whoever has waited longest since they
    * were last handed a report (never handed one counts as longest). Marked
@@ -102,7 +148,7 @@ export class SupportService {
    */
   async nextOnDuty(): Promise<{ id: string; name: string; email: string } | null> {
     const person = await this.prisma.user.findFirst({
-      where: { role: { in: ['admin', 'superadmin'] }, status: 'active', supportOnDuty: true },
+      where: { role: { in: ['support', 'admin', 'superadmin'] }, status: 'active', supportOnDuty: true },
       orderBy: [{ supportLastAssignedAt: { sort: 'asc', nulls: 'first' } }, { name: 'asc' }],
       select: { id: true, name: true, email: true },
     })
@@ -116,7 +162,7 @@ export class SupportService {
     const [me, team] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: user.id }, select: { supportOnDuty: true } }),
       this.prisma.user.findMany({
-        where: { role: { in: ['admin', 'superadmin'] }, status: 'active', supportOnDuty: true },
+        where: { role: { in: ['support', 'admin', 'superadmin'] }, status: 'active', supportOnDuty: true },
         orderBy: { name: 'asc' },
         select: { name: true },
       }),
@@ -163,24 +209,7 @@ export class SupportService {
 
     let order
     try {
-      order = await this.prisma.order.findUnique({
-        where: { reference: ref },
-        select: {
-          reference: true,
-          productName: true,
-          network: true,
-          recipient: true,
-          salePrice: true,
-          status: true,
-          refunded: true,
-          buyerPhone: true,
-          buyerUserId: true,
-          soldByCode: true,
-          soldByAgentName: true,
-          createdAt: true,
-          completedAt: true,
-        },
-      })
+      order = await this.prisma.order.findUnique({ where: { reference: ref }, select: ORDER_FACTS_SELECT })
     } catch (error) {
       // Fail closed. An email naming an order nobody could check is what this
       // exists to prevent, and a retry in a minute costs the client little.

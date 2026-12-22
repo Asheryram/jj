@@ -11,7 +11,7 @@ import { useStore, type Toast } from '../state/store'
 import { useBranding } from '../state/branding'
 import { useRegisterPath, useShopPath } from '../lib/shopPath'
 import { cedis, initials } from '../lib/format'
-import { isAdmin } from '../lib/roles'
+import { homePathFor, isAdmin, isSupport } from '../lib/roles'
 import { useTheme } from '../lib/theme'
 import type { Role } from '../data/types'
 import { Badge, Button, Modal, cn } from './ui'
@@ -165,6 +165,7 @@ const PROFILE_LABEL: Partial<Record<Role, string>> = {
   admin: 'Admin',
   agent: 'Agent',
   customer: 'Customer',
+  support: 'Support',
 }
 
 /**
@@ -188,6 +189,10 @@ function navFor(
   unreadAnnouncementsCount = 0,
   pendingDomainsCount = 0,
 ): NavItem[] {
+  if (isSupport(role)) {
+    return [{ to: '/desk', label: 'Support inbox', icon: SupportIcon, end: true, primary: true }]
+  }
+
   if (isAdmin(role)) {
     return [
       { to: '/admin/today', label: 'Today', icon: AlertIcon, primary: true },
@@ -280,6 +285,8 @@ function navFor(
       // admin must not be shown a door they cannot open. Approving a custom
       // domain is the same kind of trust decision, vouching that whoever
       // asked for it actually controls it, so it sits here too.
+      { to: '/desk', label: 'Support inbox', icon: SupportIcon, section: 'People', end: true },
+      { to: '/admin/support-team', label: 'Support team', icon: UsersIcon, section: 'People' },
       ...(role === 'superadmin'
         ? [
             { to: '/admin/team', label: 'Platform team', icon: ShieldIcon, section: 'Platform' },
@@ -381,7 +388,7 @@ const navLinkClass = ({ isActive }: { isActive: boolean }) =>
 
 /** Where a role lands when it needs somewhere to go, its own dashboard. */
 function homeFor(role: Role): string {
-  return isAdmin(role) ? '/admin' : '/app'
+  return homePathFor(role)
 }
 
 export function RequireAuth({ role, roles }: { role?: Role; roles?: Role[] }) {
@@ -395,6 +402,13 @@ export function RequireAuth({ role, roles }: { role?: Role; roles?: Role[] }) {
   // link pointed at.
   if (!session)
     return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
+
+  // Support staff work in the support inbox and nowhere else: anything else
+  // that needs a sign-in sends them back to it, so no screen built for another
+  // role is ever half-shown to them.
+  if (isSupport(session.role) && !location.pathname.startsWith('/desk')) {
+    return <Navigate to="/desk" replace />
+  }
 
   // `roles` generalises the single-`role` gate below to "any of these", used
   // where a route belongs to more than one role (e.g. /info, staff-only but
@@ -698,7 +712,7 @@ export function AppShell() {
 
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
             {isAdmin(session.role) && <AdminSearch onSearch={(q) => navigate(`/admin/orders?ref=${encodeURIComponent(q)}`)} />}
-            {!isAdmin(session.role) && (
+            {!isAdmin(session.role) && !isSupport(session.role) && (
               <Link
                 /* Always earnings. The wallet route was withdrawn with customer
                    accounts, so the other branch pointed at nothing. */
@@ -907,7 +921,7 @@ export function AppShell() {
       </Modal>
 
       {/* Staff run the support desk, they are not who it is for. */}
-      {session && !isAdmin(session.role) && <ReportProblemButton to="/support" aboveNav />}
+      {session && !isAdmin(session.role) && !isSupport(session.role) && <ReportProblemButton to="/support" aboveNav />}
       <ToastHost />
       <UndoBar />
       <ConnectionBar />

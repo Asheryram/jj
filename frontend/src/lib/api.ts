@@ -838,7 +838,7 @@ export interface TeamMember {
   id: string
   name: string
   email: string
-  role: 'admin' | 'superadmin'
+  role: 'admin' | 'superadmin' | 'support'
   status: string
   /** No password chosen yet, their setup link is still outstanding. */
   pendingSetup: boolean
@@ -2591,4 +2591,99 @@ export function newIdempotencyKey(): string {
     globalThis.crypto?.randomUUID?.() ??
     `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
   return `chk-${random}`
+}
+
+// ─── Support inbox ──────────────────────────────────────────────────────────
+
+export type TicketStatus = 'new' | 'working' | 'resolved'
+export type InboxView = 'open' | 'mine' | 'unassigned' | 'resolved' | 'all'
+
+export interface TicketRow {
+  id: string
+  number: number
+  kind: string
+  kindLabel: string
+  name: string
+  phone: string
+  reference: string | null
+  preview: string
+  status: TicketStatus
+  assignedTo: string | null
+  mine: boolean
+  createdAt: string
+}
+
+export interface TicketDetail {
+  id: string
+  number: number
+  kind: string
+  kindLabel: string
+  name: string
+  phone: string
+  email: string | null
+  message: string
+  reference: string | null
+  verifiedBy: 'phone' | 'seller' | 'account' | null
+  shop: string | null
+  signedIn: boolean
+  status: TicketStatus
+  assignedTo: string | null
+  mine: boolean
+  canAct: boolean
+  resolvedBy: string | null
+  resolvedAt: string | null
+  createdAt: string
+  order: {
+    reference: string
+    productName: string
+    network: string | null
+    recipient: string
+    buyerPhone: string | null
+    salePrice: number
+    status: string
+    refunded: boolean
+    soldBy: string | null
+    createdAt: string
+    completedAt: string | null
+  } | null
+  notes: { id: string; body: string; system: boolean; author: string | null; createdAt: string }[]
+}
+
+export interface SupportStaffMember {
+  id: string
+  name: string
+  email: string
+  phone: string
+  status: string
+  onDuty: boolean
+  pendingSetup: boolean
+}
+
+export const supportApi = {
+  inbox: (view: InboxView) =>
+    request<{ counts: { open: number; mine: number; unassigned: number }; tickets: TicketRow[] }>(`/support/inbox?view=${view}`),
+  ticket: (id: string) => request<TicketDetail>(`/support/inbox/${id}`),
+  claim: (id: string) => request<TicketDetail>(`/support/inbox/${id}/claim`, { method: 'POST' }),
+  setStatus: (id: string, status: TicketStatus) =>
+    request<TicketDetail>(`/support/inbox/${id}/status`, { method: 'PATCH', body: { status } }),
+  addNote: (id: string, body: string) => request<TicketDetail>(`/support/inbox/${id}/notes`, { method: 'POST', body: { body } }),
+  assign: (id: string, userId: string | null) =>
+    request<TicketDetail>(`/support/inbox/${id}/assign`, { method: 'POST', body: { userId } }),
+
+  staff: () => request<SupportStaffMember[]>('/support/staff'),
+  addStaff: (body: { name: string; email: string; phone: string; confirmExisting?: boolean }) =>
+    request<{
+      id: string
+      email: string
+      setupLink: string | null
+      emailed: boolean
+      emailProblem: string | null
+      addedToExistingAccount: boolean
+    }>('/support/staff', { method: 'POST', body }),
+  staffLink: (id: string) =>
+    request<{ email: string; setupLink: string; emailed: boolean; emailProblem: string | null }>(`/support/staff/${id}/link`, {
+      method: 'POST',
+    }),
+  suspendStaff: (id: string) => request<{ id: string; status: string }>(`/support/staff/${id}/suspend`, { method: 'POST' }),
+  restoreStaff: (id: string) => request<{ id: string; status: string }>(`/support/staff/${id}/restore`, { method: 'POST' }),
 }

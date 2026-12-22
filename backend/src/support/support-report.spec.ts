@@ -32,6 +32,7 @@ const delivered: StoredOrder = {
 }
 
 let tick = 0
+const tickets: Record<string, unknown>[] = []
 function service(
   env: Record<string, string | undefined>,
   sent = true,
@@ -49,6 +50,13 @@ function service(
   } as unknown as MailerService
   const config = { get: (key: string) => ({ SUPPORT_BRIEF_TO: 'staff@example.com', ...env })[key] } as never
   const prisma = {
+    supportTicket: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const row = { id: `tk${tickets.length + 1}`, ...data }
+        tickets.push(row)
+        return { id: row.id }
+      },
+    },
     user: {
       findFirst: async () =>
         [...roster].sort((a, b) => (a.lastAt ?? -1) - (b.lastAt ?? -1) || a.name.localeCompare(b.name))[0] ?? null,
@@ -253,10 +261,33 @@ test('with no email address there is no "Email them" button', async () => {
   assert.equal(/Email them/.test(mails[0].html), false)
 })
 
-test('it points at the order in the admin', async () => {
+test('the staff brief links to the report in the support inbox', async () => {
   const { support, mails } = service({ PUBLIC_APP_URL: 'https://app.example.com' })
   await support.report(report)
-  assert.match(briefOf(mails).html, /https:\/\/app\.example\.com\/admin\/orders\?ref=JDC-884120384/)
+  const brief = briefOf(mails)
+  assert.match(brief.html, /https:\/\/app\.example\.com\/desk\/tk\d+/)
+  assert.match(brief.text, /OPEN THIS REPORT: https:\/\/app\.example\.com\/desk\//)
+  assert.doesNotMatch(brief.html, /\/admin\/orders/)
+})
+
+test('every report is kept as a ticket, assigned to whoever is on duty', async () => {
+  tickets.length = 0
+  const roster = [{ id: 'k', name: 'Kofi', email: 'kofi@example.com', lastAt: null }]
+  const { support } = service({}, true, undefined, false, roster)
+  await support.report({ ...report, message: 'Nothing arrived at all, please help.' })
+  assert.equal(tickets.length, 1)
+  assert.equal(tickets[0].assignedToId, 'k')
+  assert.equal(tickets[0].phone, '0241234567')
+  assert.match(String(tickets[0].message), /Nothing arrived/)
+})
+
+test('a ticket that cannot be saved never fails the report', async () => {
+  const { support, mails } = service({})
+  ;(support as unknown as { prisma: { supportTicket: { create: () => Promise<never> } } }).prisma.supportTicket.create = async () => {
+    throw new Error('db down')
+  }
+  assert.deepEqual(await support.report(report), { sent: true })
+  assert.equal(ticketOf(mails).to, 'support@jkbkdatahub.com')
 })
 
 test('the colour follows the kind: money problems are red, others are not', () => {

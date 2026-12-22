@@ -36,6 +36,8 @@ export type Role =
    * never true: an admin cannot create accounts or change roles.
    */
   | 'superadmin'
+  /** Answers customer reports in the support inbox and nothing else. No access to money. */
+  | 'support'
 
 /** Movements against a customer wallet (FR-2.4). */
 export type TxType = 'topup' | 'purchase' | 'refund'

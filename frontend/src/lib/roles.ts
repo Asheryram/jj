@@ -13,3 +13,18 @@ import type { Role } from '../data/types'
 export function isAdmin(role: Role | undefined | null): boolean {
   return role === 'admin' || role === 'superadmin'
 }
+
+/** The people who answer customer reports. They see the support inbox and nothing else. */
+export function isSupport(role: Role | undefined | null): boolean {
+  return role === 'support'
+}
+
+/** Whether this role works the support inbox: support staff, and admins who oversee it. */
+export function canWorkInbox(role: Role | undefined | null): boolean {
+  return role === 'support' || isAdmin(role)
+}
+
+/** Where a signed-in role starts. */
+export function homePathFor(role: Role | undefined | null): string {
+  return role === 'support' ? '/desk' : isAdmin(role) ? '/admin' : '/app'
+}

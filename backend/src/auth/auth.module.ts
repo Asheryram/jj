@@ -45,6 +45,6 @@ import { BootstrapService } from './bootstrap.service'
   ],
   controllers: [AuthController, TeamController],
   providers: [AuthService, SetupTokensService, TeamService, BootstrapService],
-  exports: [SetupTokensService],
+  exports: [SetupTokensService, TeamService],
 })
 export class AuthModule {}

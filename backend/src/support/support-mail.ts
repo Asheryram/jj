@@ -52,8 +52,8 @@ export interface SupportMailContext {
   /** Who the brief was handed to, so it is clear one person owns this. */
   assignedTo?: string
   lookup?: OrderLookup
-  /** Where to open the order in the admin, when it was found. */
-  adminLink?: string
+  /** Where to open this report in the support inbox. */
+  deskLink?: string
   /** For "3 h ago"; injectable so the output is testable. */
   now?: Date
 }
@@ -161,10 +161,10 @@ export function supportBrief(
           `Paid: ${ghs(order.salePrice)}`,
           `Placed: ${when(order.createdAt, now)}`,
           `Sold through: ${order.soldByAgentName ?? 'Direct, no agent'}`,
-          ...(context.adminLink ? [`Open in admin: ${context.adminLink}`] : []),
           '',
         ]
       : []),
+    ...(context.deskLink ? [`OPEN THIS REPORT: ${context.deskLink}`, ''] : []),
     'ABOUT THEM',
     ...(context.assignedTo ? [`Handled by: ${context.assignedTo}`] : []),
     `Name: ${name}`,
@@ -173,8 +173,8 @@ export function supportBrief(
     ...(input.shop ? [`Shop they were in: ${input.shop}`] : []),
     '',
     email
-      ? `Replying to this email writes to ${email}.`
-      : 'They gave no email address, so a reply to this email reaches nobody. Call or text them.',
+      ? `Do not reply to this email: it goes to staff only. Contact them on ${email} or by phone, and note it on the report.`
+      : 'They gave no email address. Call or text them.',
   ].join('\n')
 
   // ── HTML ──
@@ -210,7 +210,6 @@ export function supportBrief(
           ${row('Placed', escape(when(order.createdAt, now)))}
           ${row('Sold through', escape(order.soldByAgentName ?? 'Direct, no agent'))}
         </table>
-        ${context.adminLink ? `<p style="margin:10px 0 0;font-size:13px"><a href="${escape(context.adminLink)}" style="color:#0b3b8f;font-weight:600">Open this order in the admin &rarr;</a></p>` : ''}
       </div>`
     : ''
 
@@ -224,7 +223,7 @@ export function supportBrief(
      </div>
      ${flagsHtml ? `<div style="margin:0 0 10px">${flagsHtml}</div>` : ''}
      <div style="margin:0 0 10px">
-       ${button(call, `Call ${spaced(input.phone)}`, '#0b3b8f')}${button(whatsapp, 'WhatsApp them', '#16a34a')}${email ? button(`mailto:${email}`, 'Email them', '#ffffff', '#0b3b8f').replace('border-radius:10px', 'border-radius:10px;border:1px solid #0b3b8f') : ''}
+       ${context.deskLink ? button(context.deskLink, 'Open in the support inbox', '#0f172a') : ''}${button(call, `Call ${spaced(input.phone)}`, '#0b3b8f')}${button(whatsapp, 'WhatsApp them', '#16a34a')}${email ? button(`mailto:${email}`, 'Email them', '#ffffff', '#0b3b8f').replace('border-radius:10px', 'border-radius:10px;border:1px solid #0b3b8f') : ''}
      </div>
      ${orderHtml}
      <table role="presentation" style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0">
@@ -236,8 +235,8 @@ export function supportBrief(
        ${input.shop ? row('Shop they were in', escape(input.shop)) : ''}
      </table>`,
     email
-      ? `Sent from the Report a problem form. Replying to this email writes to ${escape(email)}.`
-      : 'Sent from the Report a problem form. They gave no email address, so call or text them rather than replying.',
+      ? `Staff only. Do not reply to this email: contact them on ${escape(email)} or by phone, and note it on the report in the inbox.`
+      : 'Staff only. They gave no email address, so call or text them and note it on the report in the inbox.',
   )
 
   // Staff only, so no Reply-To: an answer to this goes to staff, never to the customer.

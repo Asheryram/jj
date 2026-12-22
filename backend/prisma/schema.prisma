@@ -54,6 +54,10 @@ enum Role {
   /// the operator could create the business owner's account but not help them
   /// when something broke.
   superadmin
+  /// Answers customer problem reports and nothing else: the support inbox and
+  /// the orders those reports are about. Has no access to money, agents,
+  /// prices or settings. Created by an admin with a one-time setup link.
+  support
 }
 
 enum UserStatus {
@@ -1899,4 +1903,59 @@ model PaystackTopup {
 
   @@index([source])
   @@map("paystack_topups")
+}
+
+enum TicketStatus {
+  new
+  working
+  resolved
+}
+
+/// A customer problem report, kept so it has an owner, a status and a history.
+/// The help desk email still goes out; this is the team's own working copy.
+model SupportTicket {
+  id     String @id @default(uuid())
+  /// Human-friendly, shown as T-1042.
+  number Int    @unique @default(autoincrement())
+
+  kind    String
+  name    String
+  phone   String
+  email   String?
+  message String
+  /// The order it is about, as typed. Order details are read live, never copied.
+  reference String?
+  /// How the reference was matched to the reporter: phone, seller or account.
+  verifiedBy String? @map("verified_by")
+  shop       String?
+  /// Set when the reporter was signed in.
+  reporterUserId String? @map("reporter_user_id")
+
+  status       TicketStatus @default(new)
+  assignedToId String?      @map("assigned_to_id")
+  assignedAt   DateTime?    @map("assigned_at")
+  resolvedAt   DateTime?    @map("resolved_at")
+  resolvedById String?      @map("resolved_by_id")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  notes SupportNote[]
+
+  @@index([status, createdAt])
+  @@index([assignedToId, status])
+  @@map("support_tickets")
+}
+
+model SupportNote {
+  id        String        @id @default(uuid())
+  ticketId  String        @map("ticket_id")
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId  String        @map("author_id")
+  body      String
+  /// Written by the system (assigned, status changed), not by a person.
+  system    Boolean       @default(false)
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  @@index([ticketId, createdAt])
+  @@map("support_notes")
 }

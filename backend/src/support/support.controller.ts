@@ -79,14 +79,14 @@ export class SupportController {
 
   /** Whether the caller is taking support reports, and who else is. */
   @Get('duty')
-  @Roles('admin')
+  @Roles('support', 'admin')
   duty(@CurrentUser() user: AuthUser) {
     return this.support.duty(user)
   }
 
   /** Go on or off support duty. Reports take turns between everyone on duty. */
   @Put('duty')
-  @Roles('admin')
+  @Roles('support', 'admin')
   setDuty(@Body() dto: DutyDto, @CurrentUser() user: AuthUser) {
     return this.support.setDuty(user, dto.onDuty)
   }

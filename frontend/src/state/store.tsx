@@ -370,6 +370,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return
     }
 
+    // Support staff have no orders, balance or earnings of their own: the support
+    // inbox loads what it needs itself.
+    if (current.role === 'support') return
+
     const tasks: Promise<unknown>[] = [
       // Only the newest few for an agent or customer: the dashboard's recent
       // list and live status. Sales, Reports and exports page through the

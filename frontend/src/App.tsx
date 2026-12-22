@@ -60,6 +60,9 @@ import BuyerNumbers from './pages/admin/BuyerNumbers'
 import BrandingReview from './pages/admin/BrandingReview'
 import BrandingRequests from './pages/admin/BrandingRequests'
 import Team from './pages/admin/Team'
+import SupportTeam from './pages/admin/SupportTeam'
+import DeskInbox from './pages/desk/Inbox'
+import DeskTicket from './pages/desk/Ticket'
 import DomainRequests from './pages/admin/DomainRequests'
 import Settings from './pages/admin/Settings'
 import AdminFeedback from './pages/admin/AdminFeedback'
@@ -342,6 +345,16 @@ export default function App() {
             </Route>
           </Route>
 
+          {/* The support inbox: support staff, and admins who oversee it. A
+              support account is kept here by `RequireAuth` and cannot reach
+              any other signed-in screen. */}
+          <Route element={<RequireAuth roles={['support', 'admin']} />}>
+            <Route element={<AppShell />}>
+              <Route path="/desk" element={<DeskInbox />} />
+              <Route path="/desk/:id" element={<DeskTicket />} />
+            </Route>
+          </Route>
+
           {/* Admin, James only */}
           <Route element={<RequireAuth role="admin" />}>
             <Route element={<AppShell />}>
@@ -368,6 +381,7 @@ export default function App() {
               <Route path="/admin/announcements/received" element={<ReceivedAnnouncements />} />
               <Route path="/admin/subscriptions" element={<Subscriptions />} />
               <Route path="/admin/team" element={<Team />} />
+              <Route path="/admin/support-team" element={<SupportTeam />} />
               <Route path="/admin/domains" element={<DomainRequests />} />
               <Route path="/admin/settings" element={<Settings />} />
               <Route path="/admin/assistant" element={<Assistant />} />
