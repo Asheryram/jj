@@ -280,6 +280,11 @@ function navFor(
       // admin must not be shown a door they cannot open. Approving a custom
       // domain is the same kind of trust decision, vouching that whoever
       // asked for it actually controls it, so it sits here too.
+      // An admin sets what a domain costs an agent, so they get the pricing half
+      // of that page, without the approval queue that belongs to the superadmin.
+      ...(role === 'admin'
+        ? [{ to: '/admin/domains', label: 'Domain pricing', icon: GlobeIcon, section: 'Platform' }]
+        : []),
       ...(role === 'superadmin'
         ? [
             { to: '/admin/team', label: 'Platform team', icon: ShieldIcon, section: 'Platform' },
