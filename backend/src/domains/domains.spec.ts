@@ -20,6 +20,7 @@ type Row = {
   priceAmount: number
   nextRenewalAt: Date | null
   graceEndsAt: Date | null
+  reminderStage: number
   verifyToken: string | null
   verifiedAt: Date | null
   lastCheckedAt: Date | null
@@ -49,6 +50,7 @@ function row(over: Partial<Row> = {}): Row {
     priceAmount: 1000,
     nextRenewalAt: null,
     graceEndsAt: null,
+    reminderStage: 0,
     verifyToken: `jkbk-verify=tok${seq}`,
     verifiedAt: null,
     lastCheckedAt: null,
@@ -73,10 +75,16 @@ function matches(r: Record<string, unknown>, where: Record<string, unknown>): bo
   return Object.entries(where).every(([key, want]) => {
     const have = r[key]
     if (want && typeof want === 'object' && !(want instanceof Date)) {
-      const op = want as { not?: unknown; lte?: Date; gte?: Date }
+      const op = want as { not?: unknown; lte?: Date; gte?: Date; gt?: Date | number; lt?: number }
       if ('not' in op) return !sameValue(have, op.not)
-      if (op.lte) return have instanceof Date && have.getTime() <= op.lte.getTime()
-      if (op.gte) return have instanceof Date && have.getTime() >= op.gte.getTime()
+      const num = (v: unknown) => (v instanceof Date ? v.getTime() : typeof v === 'number' ? v : NaN)
+      // Every comparison present must hold, so a range like { gt, lte } works.
+      const checks: boolean[] = []
+      if (op.lte !== undefined) checks.push(num(have) <= num(op.lte))
+      if (op.gte !== undefined) checks.push(num(have) >= num(op.gte))
+      if (op.gt !== undefined) checks.push(num(have) > num(op.gt))
+      if (op.lt !== undefined) checks.push(num(have) < num(op.lt))
+      if (checks.length) return checks.every(Boolean)
     }
     return sameValue(have, want)
   })
@@ -316,10 +324,10 @@ test('removing one kind leaves the other alone, and each is billed and charged o
   const w = world({ rows: [sub, own], balances: { u1: 5000 } })
   const { service } = build(w, {}, ROOT)
 
-  assert.equal((await service.tryActivate(sub.id)).ok, true)
+  assert.equal((await service.tryActivate(sub.id, { pay: true })).ok, true)
   assert.equal(w.balances.u1, 4500)
   assert.equal(own.active, false, 'the other is not switched on by the first')
-  assert.equal((await service.tryActivate(own.id)).ok, true)
+  assert.equal((await service.tryActivate(own.id, { pay: true })).ok, true)
   assert.equal(w.balances.u1, 3500)
 
   await service.remove('u1', 'subdomain')
@@ -335,8 +343,10 @@ test('"Check now" works on the kind it was asked about, not the other', async ()
   const { service } = build(w, {}, ROOT)
   const view = await service.checkNow('u1', 'custom')
   assert.equal(view.domain, 'bundles.yramz.site')
-  assert.equal(own.active, true)
+  assert.equal(view.payDue, 'first', 'seen serving, now it waits for its agent to pay')
+  assert.equal(own.active, false)
   assert.equal(sub.active, false)
+  assert.equal(w.balances.u1, 5000)
 })
 
 // ── ownership ──────────────────────────────────────────────────────────────
@@ -416,7 +426,7 @@ test('a first charge the balance cannot cover leaves it off, with no grace perio
   const r = ready({ userId: 'u1' })
   const w = world({ rows: [r], balances: { u1: 400 } })
   const { service } = build(w)
-  const result = await service.tryActivate(r.id)
+  const result = await service.tryActivate(r.id, { pay: true })
   assert.equal(result.ok, false)
   assert.match(result.note ?? '', /GHS 10\.00/)
   assert.equal(r.active, false)
@@ -425,11 +435,35 @@ test('a first charge the balance cannot cover leaves it off, with no grace perio
   assert.equal(w.renewals.length, 0)
 })
 
-test('a serving, proven, approved domain is charged once and switched on in the same step', async () => {
+test('a serving, proven, approved domain is NOT charged by itself, it waits for the agent to pay', async () => {
   const r = ready({ userId: 'u1' })
   const w = world({ rows: [r], balances: { u1: 5000 } })
   const { service } = build(w)
   const result = await service.tryActivate(r.id)
+  assert.equal(result.ok, false)
+  assert.equal(result.awaitingPayment, true)
+  assert.equal(result.firstSighting, true)
+  assert.equal(r.active, false)
+  assert.equal(w.balances.u1, 5000)
+  assert.equal(w.renewals.length, 0)
+  assert.equal((await service.tryActivate(r.id)).firstSighting, false, 'only the first sighting is news')
+  assert.equal(service.mineViewFor(r).payDue, 'first')
+})
+
+test('a free domain has nothing to pay and goes live as soon as it serves', async () => {
+  const r = ready({ userId: 'u1', priceAmount: 0 })
+  const w = world({ rows: [r] })
+  const { service } = build(w)
+  assert.equal((await service.tryActivate(r.id)).ok, true)
+  assert.equal(r.active, true)
+  assert.ok(r.nextRenewalAt)
+})
+
+test('paying is charged once and switches it on in the same step', async () => {
+  const r = ready({ userId: 'u1' })
+  const w = world({ rows: [r], balances: { u1: 5000 } })
+  const { service } = build(w)
+  const result = await service.tryActivate(r.id, { pay: true })
   assert.equal(result.ok, true)
   assert.equal(r.active, true)
   assert.equal(w.balances.u1, 4000)
@@ -444,7 +478,7 @@ test('two charges for the same cycle at once take the money once', async () => {
   const r = ready({ userId: 'u1' })
   const w = world({ rows: [r], balances: { u1: 5000 } })
   const { service } = build(w)
-  const [a, b] = await Promise.all([service.tryActivate(r.id), service.tryActivate(r.id)])
+  const [a, b] = await Promise.all([service.tryActivate(r.id, { pay: true }), service.tryActivate(r.id, { pay: true })])
   assert.equal(a.ok, true)
   assert.equal(b.ok, true)
   assert.equal(w.balances.u1, 4000, 'charged exactly once')
@@ -482,6 +516,13 @@ test('an admin cannot mark an unproven domain live, and a suspension sticks unti
   assert.equal(r.active, false)
 
   r.verifiedAt = new Date()
+  // A priced domain that was never paid for cannot be put live by an admin's
+  // button: it goes live when its agent pays, and nothing is charged for them.
+  await assert.rejects(service.review(r.id, 'admin', { active: true }), (error) => error instanceof ValidationError && /agent pays/.test(error.message))
+  assert.equal(r.active, false)
+  assert.equal(w.balances.u1, 5000)
+
+  r.priceAmount = 0
   await service.review(r.id, 'admin', { active: true })
   assert.equal(r.active, true)
 
@@ -525,17 +566,19 @@ test('removing a domain waits out a payment that is still being confirmed', asyn
   assert.equal(w.rows.length, 0)
 })
 
-test('"Check now" proves ownership, goes live, and a hammered button does no extra work', async () => {
+test('"Check now" proves ownership and says it is ready to pay for, without charging; a hammered button does no extra work', async () => {
   const r = row({ userId: 'u1', allowed: true })
   const w = world({ rows: [r], balances: { u1: 5000 } })
   let lookups = 0
   const { service } = build(w, { ownership: () => { lookups += 1; return { ok: true } } })
   const view = await service.checkNow('u1', 'custom')
   assert.equal(view.verified, true)
-  assert.equal(view.active, true)
+  assert.equal(view.active, false)
+  assert.equal(view.payDue, 'first')
+  assert.equal(w.balances.u1, 5000)
   assert.equal(lookups, 1)
   const again = await service.checkNow('u1', 'custom')
-  assert.equal(again.active, true)
+  assert.equal(again.payDue, 'first')
   assert.equal(lookups, 1)
 })
 
@@ -550,9 +593,23 @@ function renewals(w: World, checks: Parameters<typeof build>[1] = {}) {
   return { sweeper, service, mails }
 }
 
-test('the go-live pass puts a proven domain live, and tells the agent', async () => {
+const kofi = { u1: { role: 'agent', status: 'active', name: 'Kofi', email: 'k@x.com' } }
+
+test('the go-live pass tells the agent a priced domain is ready, once, and never charges', async () => {
   const r = ready({ userId: 'u1' })
-  const w = world({ rows: [r], balances: { u1: 5000 }, roles: { u1: { role: 'agent', status: 'active', name: 'Kofi', email: 'k@x.com' } } })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: kofi })
+  const { sweeper, mails } = renewals(w)
+  await sweeper.checkPendingGoLive()
+  await sweeper.checkPendingGoLive()
+  assert.equal(r.active, false)
+  assert.equal(w.balances.u1, 5000)
+  assert.equal(w.renewals.length, 0)
+  assert.deepEqual(mails, [`${r.domain} is ready to go live`])
+})
+
+test('the go-live pass puts a free domain live, and tells the agent', async () => {
+  const r = ready({ userId: 'u1', priceAmount: 0 })
+  const w = world({ rows: [r], roles: kofi })
   const { sweeper, mails } = renewals(w)
   await sweeper.checkPendingGoLive()
   assert.equal(r.active, true)
@@ -600,22 +657,95 @@ test('a renewal waits when the domain is down, bills nothing, and gives up only 
   assert.deepEqual(mails, [`${r.domain} stopped reaching us`])
 })
 
-test('a renewal for a domain that is serving us charges as before, and clears any down mark', async () => {
+test('a renewal that falls due is never taken from the balance: grace opens and the agent is told', async () => {
   const r = ready({ userId: 'u1', active: true, nextRenewalAt: new Date(Date.now() - HOUR), downSince: new Date(Date.now() - 24 * HOUR) })
-  const w = world({ rows: [r], balances: { u1: 5000 }, roles: { u1: { role: 'agent', status: 'active', name: 'Kofi', email: 'k@x.com' } } })
-  const { sweeper } = renewals(w)
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: kofi })
+  const { sweeper, mails } = renewals(w)
   await sweeper.sweep()
-  assert.equal(w.balances.u1, 4000)
+  await sweeper.sweep()
+  assert.equal(w.balances.u1, 5000, 'plenty of balance, still not touched')
+  assert.equal(w.renewals.length, 0)
   assert.equal(r.downSince, null)
-  assert.ok(r.nextRenewalAt && r.nextRenewalAt.getTime() > Date.now())
+  assert.equal(r.active, true, 'keeps serving through grace')
+  assert.ok(r.graceEndsAt && r.graceEndsAt.getTime() > Date.now() + 4 * 24 * HOUR)
+  assert.deepEqual(mails, [`${r.domain} is due for renewal`], 'told once, not every sweep')
 })
 
-test('after a down-deactivation the domain comes back by itself, and is charged then', async () => {
+test('a free domain just rolls its period on, nothing to pay', async () => {
+  const r = ready({ userId: 'u1', active: true, priceAmount: 0, nextRenewalAt: new Date(Date.now() - HOUR) })
+  const w = world({ rows: [r], roles: kofi })
+  const { sweeper, mails } = renewals(w)
+  await sweeper.sweep()
+  assert.equal(r.graceEndsAt, null)
+  assert.ok(r.nextRenewalAt && r.nextRenewalAt.getTime() > Date.now())
+  assert.deepEqual(mails, [])
+})
+
+test('grace that runs out unpaid switches the domain off; paying from balance brings it back', async () => {
+  const r = ready({ userId: 'u1', active: true, nextRenewalAt: new Date(Date.now() - 6 * 24 * HOUR), graceEndsAt: new Date(Date.now() - HOUR) })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: kofi })
+  const { sweeper, mails } = renewals(w)
+  await sweeper.sweep()
+  assert.equal(r.active, false)
+  assert.equal(w.balances.u1, 5000)
+  assert.deepEqual(mails, [`${r.domain} was switched off`])
+  assert.deepEqual(await sweeper.payByBalance('u1', 'custom'), { ok: true })
+  assert.equal(r.active, true)
+  assert.equal(r.graceEndsAt, null)
+  assert.equal(w.balances.u1, 4000)
+})
+
+test('after a down-deactivation the domain comes back by itself, with no charge', async () => {
   const r = ready({ userId: 'u1', active: false, nextRenewalAt: new Date(Date.now() - 9 * 24 * HOUR), downSince: new Date(Date.now() - 9 * 24 * HOUR) })
-  const w = world({ rows: [r], balances: { u1: 5000 }, roles: { u1: { role: 'agent', status: 'active', name: 'Kofi', email: 'k@x.com' } } })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: kofi })
   const { sweeper } = renewals(w)
   await sweeper.checkPendingGoLive()
   assert.equal(r.active, true)
-  assert.equal(w.balances.u1, 4000)
+  assert.equal(w.balances.u1, 5000)
   assert.equal(r.downSince, null)
+})
+
+test('a renewal reminder goes out a week ahead and a day ahead, once each, and starts over after a payment', async () => {
+  const r = ready({ userId: 'u1', active: true, nextRenewalAt: new Date(Date.now() + 6 * 24 * HOUR) })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: kofi })
+  const { sweeper, service, mails } = renewals(w)
+  await sweeper.sweep()
+  await sweeper.sweep()
+  assert.equal(r.reminderStage, 1)
+  r.nextRenewalAt = new Date(Date.now() + 12 * HOUR)
+  await sweeper.sweep()
+  await sweeper.sweep()
+  assert.equal(r.reminderStage, 2)
+  assert.equal(mails.length, 2)
+  assert.ok(mails.every((m) => m.startsWith(`${r.domain} renews on`)))
+  assert.equal(w.balances.u1, 5000, 'a reminder never charges')
+
+  r.nextRenewalAt = new Date(Date.now() - HOUR)
+  r.graceEndsAt = new Date(Date.now() + 24 * HOUR)
+  assert.equal((await service.chargeCycle(r.id)).ok, true)
+  assert.equal(r.reminderStage, 0, 'the next period gets its own reminders')
+})
+
+test('paying to go live: from balance when serving, refused while it is not, and only when something is due', async () => {
+  const r = ready({ userId: 'u1' })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: kofi })
+  let serving = false
+  const { sweeper } = renewals(w, { serving: () => (serving ? { ok: true } : { ok: false, note: 'not reaching us' }) })
+  const refused = await sweeper.payByBalance('u1', 'custom')
+  assert.equal(refused.ok, false)
+  assert.equal(r.active, false)
+  assert.equal(w.balances.u1, 5000, 'nothing is taken for a site we cannot see')
+
+  serving = true
+  assert.equal((await sweeper.payByBalance('u1', 'custom')).ok, true)
+  assert.equal(r.active, true)
+  assert.equal(w.balances.u1, 4000)
+  await assert.rejects(sweeper.payByBalance('u1', 'custom'), (error) => error instanceof ConflictError)
+})
+
+test('a suspended domain owes nothing and cannot be paid back on', async () => {
+  const r = ready({ userId: 'u1', suspendedAt: new Date() })
+  const w = world({ rows: [r], balances: { u1: 5000 }, roles: kofi })
+  const { sweeper } = renewals(w)
+  await assert.rejects(sweeper.payByBalance('u1', 'custom'), (error) => error instanceof ConflictError)
 })

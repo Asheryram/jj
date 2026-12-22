@@ -123,14 +123,14 @@ export class DomainsController {
     return this.domains.remove(user.id, parseMode(mode))
   }
 
-  /** Retry this cycle's charge from balance, usable in grace or once already deactivated. */
+  /** The agent pays from their balance: to go live the first time, or to renew in grace or once switched off. */
   @Roles('agent')
   @Post('mine/:mode/renew/pay-balance')
   payByBalance(@CurrentUser() user: AuthUser, @Param('mode') mode: string) {
     return this.renewals.payByBalance(user.id, parseMode(mode))
   }
 
-  /** Start a live Paystack charge for the same, when balance alone can't cover it. */
+  /** The same payment by Mobile Money or card, for when the balance does not cover it. */
   @Roles('agent')
   @Post('mine/:mode/renew/pay-paystack')
   startPaystack(@CurrentUser() user: AuthUser, @Param('mode') mode: string, @Headers('origin') origin?: string) {

@@ -12,6 +12,7 @@ import {
   newVerifyToken,
   relativeHost,
   verifyRecordName,
+  type CheckResult,
 } from './domain-checks'
 
 /** What an agent must add at their registrar, built from config so a change of host is one setting, not a code change. */
@@ -34,8 +35,15 @@ export interface MineView {
   /** Pesewas, per `billingInterval`, frozen at request time, a price change never touches a domain that already exists. */
   priceAmount: number
   nextRenewalAt: string | null
-  /** Set while a renewal charge has failed and this is running on borrowed time. */
+  /** Set once a renewal has fallen due unpaid: it keeps serving until this moment, then switches off. */
   graceEndsAt: string | null
+  /**
+   * What the agent owes right now, if anything. `first`: it serves us and is
+   * waiting for the agent to pay to go live. `renewal`: a renewal is due and in
+   * its grace window (or was switched off for it). Nothing is ever taken from
+   * a balance on its own, both are the agent pressing a pay button.
+   */
+  payDue: 'first' | 'renewal' | null
   /** Ownership proven: a matching TXT record, or a platform subdomain. */
   verified: boolean
   lastCheckedAt: string | null
@@ -84,7 +92,7 @@ const SUBDOMAIN_LABEL_PATTERN = /^(?!-)[a-z0-9-]{2,63}(?<!-)$/
  * An agent's own domain, pointed at their `/s/<code>` shop, see the
  * `CustomDomain` model for why `allowed` and `active` are kept separate.
  */
-/** How long a domain keeps serving after a renewal charge fails, before `DomainRenewalsService` deactivates it. */
+/** How long a domain keeps serving after a renewal falls due unpaid, before `DomainRenewalsService` deactivates it. */
 export const GRACE_PERIOD_DAYS: number = 5
 
 /** An unproven, unapproved claim on a name stops blocking its real owner after this long. */
@@ -341,11 +349,10 @@ export class DomainsService {
    * Approving does NOT also flip `active` on, DNS still has to be confirmed
    * before it actually serves anything.
    *
-   * Billing starts the instant `active` first turns true, not on `allowed`,
-   * an agent should not be charged for time a domain sat waiting on DNS
-   * before it ever actually served a single visitor. The first cycle is
-   * charged immediately, right here, not left for the next `DomainRenewalsService`
-   * sweep, the same as any other subscription starting the moment it does.
+   * Billing starts when the agent pays, and they can only pay once the domain
+   * is seen serving us: an agent should not be charged for time a domain sat
+   * waiting on DNS before it ever served a single visitor. Nothing is taken
+   * from their balance on its own.
    */
   async review(
     id: string,
@@ -392,6 +399,9 @@ export class DomainsService {
 
     if (goLive) {
       const result = await this.tryActivate(id)
+      if (result.awaitingPayment) {
+        throw new ValidationError('It is serving us and ready. It goes live when the agent pays for it, nothing is charged for them.')
+      }
       if (!result.ok) throw new ValidationError(`Not live yet: ${result.note}`)
     }
 
@@ -436,13 +446,24 @@ export class DomainsService {
    * `active: true` for a first activation, whether the automatic check, an
    * admin's button or the agent's own "Check now" is the caller.
    *
-   * Nothing is charged until the domain is seen serving us, and the charge and
-   * the switch-on happen in one transaction (`chargeCycle` with `activate`), so
+   * Nothing is ever taken from a balance by this on its own. A priced domain
+   * that has never been paid for is only CHECKED here (is it serving us?) and
+   * then waits, `awaitingPayment`, until the agent pays: `pay: true` is that
+   * act, from the agent's own "Pay" button, and then the charge and the
+   * switch-on happen in one transaction (`chargeCycle` with `activate`), so
    * there is no moment where it is live and unpaid or paid and off. A balance
-   * that cannot cover it leaves the domain off with a note; it does NOT start
-   * a grace period, because nothing was ever live to be graced.
+   * that cannot cover it leaves the domain off with a note, and no grace
+   * period, because nothing was ever live to be graced.
+   *
+   * A free domain has nothing to pay and goes live as soon as it serves. One
+   * that was switched off for being down (it has been paid for before) comes
+   * back as soon as it serves again, without a charge; its next renewal falls
+   * due the usual way.
    */
-  async tryActivate(id: string): Promise<{ ok: boolean; note: string | null }> {
+  async tryActivate(
+    id: string,
+    opts: { pay?: boolean } = {},
+  ): Promise<{ ok: boolean; note: string | null; awaitingPayment?: boolean; firstSighting?: boolean }> {
     const row = await this.prisma.customDomain.findUnique({
       where: { id },
       include: { user: { select: { role: true, status: true } } },
@@ -463,23 +484,43 @@ export class DomainsService {
               : null
     if (blocker) return { ok: false, note: blocker }
 
-    const seen = await this.checker.serving(row.domain)
-    const now = new Date()
-    await this.prisma.customDomain.updateMany({
-      where: { id, domain: row.domain },
-      data: seen.ok
-        ? { lastCheckedAt: now, checkNote: null, servingAt: now, downSince: null }
-        : { lastCheckedAt: now, checkNote: seen.note },
-    })
+    const seen = await this.lookServing(row)
     if (!seen.ok) return { ok: false, note: seen.note }
+
+    const free = row.priceAmount <= 0
+    const returning = row.nextRenewalAt !== null
+    if (returning) {
+      // Paid for before and switched off only for not reaching us. Back on, no charge.
+      await this.prisma.customDomain.updateMany({
+        where: { id, domain: row.domain, active: false },
+        data: { active: true, downSince: null, servingAt: new Date(), checkNote: null },
+      })
+      return { ok: true, note: null }
+    }
+    if (!free && !opts.pay) {
+      return { ok: false, note: null, awaitingPayment: true, firstSighting: row.servingAt === null }
+    }
 
     const charged = await this.chargeCycle(id, { activate: true })
     if (!charged.ok) {
-      const note = `Your balance could not cover the first charge of ${cedisText(row.priceAmount)}. Top up, then press "Check now".`
+      const note = `Your balance could not cover ${cedisText(row.priceAmount)}. Top up or pay by Mobile Money or card.`
       await this.prisma.customDomain.updateMany({ where: { id, domain: row.domain }, data: { checkNote: note } })
       return { ok: false, note }
     }
     return { ok: true, note: null }
+  }
+
+  /** Is this domain serving us right now? Records what was found, for the agent's "why isn't it live". */
+  async lookServing(row: { id: string; domain: string }): Promise<CheckResult> {
+    const seen = await this.checker.serving(row.domain)
+    const now = new Date()
+    await this.prisma.customDomain.updateMany({
+      where: { id: row.id, domain: row.domain },
+      data: seen.ok
+        ? { lastCheckedAt: now, checkNote: null, servingAt: now, downSince: null }
+        : { lastCheckedAt: now, checkNote: seen.note },
+    })
+    return seen
   }
 
   /** Is a live domain still serving us, and since when has it not been. Used before a renewal charges. */
@@ -523,6 +564,11 @@ export class DomainsService {
   /** The row as the agent or admin sees it, with the DNS steps built from config. */
   private view(row: DomainViewRow): MineView {
     return toMineView(row, this.dnsFor(row))
+  }
+
+  /** `view`, for callers outside this class (tests, and anything else holding a row). */
+  mineViewFor(row: DomainViewRow): MineView {
+    return this.view(row)
   }
 
   private dnsFor(row: { domain: string; mode: DomainMode; verifyToken: string | null }): DnsInstructions | null {
@@ -576,7 +622,8 @@ export class DomainsService {
     await tx.domainRenewal.update({ where: { id: renewal.id }, data: { periodStart, periodEnd } })
     await tx.customDomain.update({
       where: { id: domain.id },
-      data: { active: true, graceEndsAt: null, nextRenewalAt: periodEnd },
+      // A domain an admin switched off stays off: paying for it is not a way around that.
+      data: { active: domain.suspendedAt ? domain.active : true, graceEndsAt: null, nextRenewalAt: periodEnd, reminderStage: 0 },
     })
     await this.ledger.record(
       [
@@ -612,11 +659,12 @@ export class DomainsService {
   }
 
   /**
-   * Charge one billing cycle, balance only, no Paystack fallback here, that
-   * is a deliberate choice the agent makes themselves from `renewalStatus`
-   * once they are actually in grace (see `DomainRenewalsService.payByPaystack`).
-   * Called both for a domain's first activation and for its ordinary
-   * recurring renewals, one place, one behaviour either way.
+   * Charge one billing cycle from the balance. Only ever called because the
+   * AGENT chose to pay (their "Pay from balance" button, see
+   * `DomainRenewalsService.payByBalance`), or for a free domain where nothing
+   * is taken; no timer reaches this for a priced domain. Paystack is the
+   * agent's other choice, `startPaystackPayment`. One place, one behaviour,
+   * for a first payment and a renewal alike.
    *
    * Same conditional-update discipline as every other balance debit in this
    * codebase: Postgres decides whether the balance covers it, not a stale
@@ -633,6 +681,7 @@ export class DomainsService {
     const paidUp = {
       nextRenewalAt: periodEnd,
       graceEndsAt: null,
+      reminderStage: 0,
       ...(opts.activate ? { active: true, servingAt: periodStart, downSince: null, checkNote: null } : {}),
     }
 
@@ -871,6 +920,30 @@ export class DomainsService {
   }
 }
 
+/**
+ * What this domain is waiting on the agent to pay, if anything.
+ *
+ * `first`: approved and proven but never paid for, so not live yet, a priced
+ * domain goes live when the agent pays, not when a timer happens to run.
+ * `renewal`: a renewal fell due and is in its grace window, or ran out of it.
+ * A free domain owes nothing. A suspended one is the admin's to lift, paying
+ * does not undo it.
+ */
+export function paymentDue(row: {
+  allowed: boolean
+  active: boolean
+  priceAmount: number
+  nextRenewalAt: Date | null
+  graceEndsAt: Date | null
+  verifiedAt: Date | null
+  suspendedAt: Date | null
+}): 'first' | 'renewal' | null {
+  if (row.priceAmount <= 0 || row.suspendedAt) return null
+  if (row.graceEndsAt) return 'renewal'
+  if (row.allowed && row.verifiedAt && !row.active && row.nextRenewalAt === null) return 'first'
+  return null
+}
+
 /** Everything `toMineView` reads, so a Prisma row satisfies it without a cast. */
 interface DomainViewRow {
   domain: string
@@ -888,6 +961,7 @@ interface DomainViewRow {
   verifiedAt: Date | null
   lastCheckedAt: Date | null
   checkNote: string | null
+  servingAt: Date | null
   suspendedAt: Date | null
 }
 
@@ -904,6 +978,8 @@ function toMineView(row: DomainViewRow, dns: DnsInstructions | null): MineView {
     priceAmount: row.priceAmount,
     nextRenewalAt: row.nextRenewalAt?.toISOString() ?? null,
     graceEndsAt: row.graceEndsAt?.toISOString() ?? null,
+    // The first payment is only offered once we have seen it serving us.
+    payDue: ((due) => (due === 'first' && row.servingAt === null ? null : due))(paymentDue(row)),
     verified: row.verifiedAt !== null,
     lastCheckedAt: row.lastCheckedAt?.toISOString() ?? null,
     checkNote: row.checkNote,

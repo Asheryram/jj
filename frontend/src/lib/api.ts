@@ -919,8 +919,14 @@ export interface MyDomainStatus {
   /** Pesewas, per `billingInterval`, frozen at request/last-renewal time. */
   priceAmount: number
   nextRenewalAt: string | null
-  /** Set while a renewal charge has failed and this is running on borrowed time. */
+  /** Set once a renewal has fallen due unpaid: it keeps serving until then, then switches off. */
   graceEndsAt: string | null
+  /**
+   * What the agent owes right now. `first`: it serves us and waits for them to
+   * pay to go live. `renewal`: a renewal is due (or it was switched off for it).
+   * Nothing is ever taken from a balance on its own.
+   */
+  payDue: 'first' | 'renewal' | null
   /** Ownership proven: a matching TXT record, or one of our own subdomains. */
   verified: boolean
   lastCheckedAt: string | null
@@ -1615,9 +1621,9 @@ export const api = {
   /** Look for the ownership record and, when everything else is in place, go live. */
   checkMyDomain: (mode: DomainMode) => request<MyDomainStatus>(`/domains/mine/${mode}/check`, { method: 'POST' }),
 
-  /** Retry this cycle's charge from balance, usable in grace or once already deactivated. */
+  /** The agent's own payment from balance: to go live the first time, or to renew. */
   payDomainByBalance: (mode: DomainMode) =>
-    request<{ ok: boolean }>(`/domains/mine/${mode}/renew/pay-balance`, { method: 'POST' }),
+    request<{ ok: boolean; note?: string | null }>(`/domains/mine/${mode}/renew/pay-balance`, { method: 'POST' }),
 
   /** Starts a live Paystack charge for the same, returns where to send the agent to pay. */
   startDomainPaystackPayment: (mode: DomainMode) =>

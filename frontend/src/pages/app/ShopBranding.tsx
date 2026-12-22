@@ -866,19 +866,27 @@ function DomainSlot({
     }
   }
 
+  /** What the agent has to pay for right now, if anything. Nothing is ever taken on its own. */
+  const payDue = status?.payDue ?? null
+
   const payByBalance = async () => {
     setPayBusy('balance')
     try {
       const result = await api.payDomainByBalance(mode)
       if (result.ok) {
-        pushToast({ tone: 'success', title: 'Paid', detail: 'Your domain is caught up.' })
+        pushToast({
+          tone: 'success',
+          title: 'Paid',
+          detail: payDue === 'first' ? 'Your domain is live.' : 'Your domain is caught up.',
+        })
         await load()
       } else {
         pushToast({
           tone: 'error',
-          title: 'Not enough balance',
-          detail: 'Try Mobile Money or card instead.',
+          title: 'Not paid',
+          detail: result.note ?? 'Try Mobile Money or card instead.',
         })
+        await load()
       }
     } catch (caught) {
       pushToast({
@@ -908,8 +916,6 @@ function DomainSlot({
 
   const live = status && status.allowed && status.active
   const refused = status && !status.allowed && status.reviewedAt !== null
-  /** Behind on a payment, still serving on borrowed time, or already switched off for it. */
-  const behindOnPayment = Boolean(status?.graceEndsAt)
 
   // Subdomains switched off on this server: nothing to show unless one already exists.
   if (mode === 'subdomain' && !domainSubdomainRoot && !status) return null
@@ -931,11 +937,13 @@ function DomainSlot({
           </div>
         ) : (
           <>
-            {live && !behindOnPayment && (
+            {live && payDue !== 'renewal' && (
               <Callout tone="success" title="Live" icon={<CheckIcon className="size-4" />}>
-                {status.domain} carries your shop now, the same as your /s/ link. Renews{' '}
-                {status.nextRenewalAt ? dateTime(status.nextRenewalAt) : 'soon'} for{' '}
-                {cedis(status.priceAmount)} ({status.billingInterval}).
+                {status.domain} carries your shop now, the same as your /s/ link.
+                {status.nextRenewalAt && status.priceAmount > 0
+                  ? ` Renews ${dateTime(status.nextRenewalAt)} for ${cedis(status.priceAmount)} (${status.billingInterval}). ` +
+                    'Nothing is taken on its own: we email you a week before and you pay then.'
+                  : ''}
               </Callout>
             )}
             {refused && (
@@ -944,13 +952,20 @@ function DomainSlot({
               </Callout>
             )}
 
-            {behindOnPayment && (
-              <Callout tone="warning" title={status?.active ? 'Payment needed' : 'Switched off'} icon={<AlertIcon className="size-4" />}>
+            {payDue && status && (
+              <Callout
+                tone={payDue === 'first' ? 'info' : 'warning'}
+                title={payDue === 'first' ? 'Ready to go live' : status.active ? 'Payment needed' : 'Switched off'}
+                icon={payDue === 'first' ? <CheckIcon className="size-4" /> : <AlertIcon className="size-4" />}
+              >
                 <p className="mb-3">
-                  {status?.active
-                    ? `${status.domain} is still live, but its renewal (${cedis(status.priceAmount)}) ` +
-                      `couldn't be covered by your balance. Pay before ${status.graceEndsAt ? dateTime(status.graceEndsAt) : 'soon'} to keep it running.`
-                    : `${status?.domain} was switched off, its renewal went unpaid. Pay any time to bring it straight back.`}
+                  {payDue === 'first'
+                    ? `${status.domain} is approved and reaching us. Pay ${cedis(status.priceAmount)} (${status.billingInterval}) ` +
+                      'to switch it on. Nothing has been taken from your balance.'
+                    : status.active
+                      ? `${status.domain} is still live, but its renewal (${cedis(status.priceAmount)}) is due. ` +
+                        `Pay before ${status.graceEndsAt ? dateTime(status.graceEndsAt) : 'soon'} to keep it running.`
+                      : `${status.domain} was switched off, its renewal went unpaid. Pay any time to bring it straight back.`}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" loading={payBusy === 'balance'} disabled={Boolean(payBusy)} onClick={() => void payByBalance()}>
@@ -969,7 +984,7 @@ function DomainSlot({
               </Callout>
             )}
 
-            {status && !refused && !live && !behindOnPayment && !status.suspended && (
+            {status && !refused && !live && !payDue && !status.suspended && (
               <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-700 p-3.5">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
                   Getting {status.domain} live
@@ -994,7 +1009,7 @@ function DomainSlot({
                   <SetupStep
                     done={status.active}
                     title="Point it at us"
-                    detail="Add the second record below. We switch it on the moment it reaches us, and charge the first period then, not before."
+                    detail="Add the second record below. Once we can see it reaching us you can pay to switch it on. Nothing is charged before that."
                   />
                 </ol>
 
