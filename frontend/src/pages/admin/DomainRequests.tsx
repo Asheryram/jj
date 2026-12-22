@@ -226,7 +226,7 @@ const LEGEND: { term: string; meaning: string }[] = [
   {
     term: 'Mark as live',
     meaning:
-      "Tries to put an approved domain live right now. It only works if the agent has proven the domain is theirs (the DNS record) and the domain is really reaching us; then it charges the agent's first period and switches on together. Otherwise it tells you what is missing. You rarely need it: an approved domain is checked automatically every few hours. Also lifts a suspension.",
+      "Tries to put an approved domain live right now. It only works if the agent has proven the domain is theirs (the DNS record) and the domain is really reaching us; then, for a free domain, it switches on. A priced one goes live when the agent pays for it, nothing is charged for them. Otherwise it tells you what is missing. You rarely need it: an approved domain is checked automatically every few hours. Also lifts a suspension.",
   },
   {
     term: 'Suspend',

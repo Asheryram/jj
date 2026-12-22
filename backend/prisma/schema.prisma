@@ -1434,11 +1434,16 @@ model CustomDomain {
   /// owes nothing yet), and to `paidAt + billingInterval` on every
   /// successful renewal after that.
   nextRenewalAt   DateTime?       @map("next_renewal_at")
-  /// Null means current. Set the instant a renewal charge fails (see
-  /// `DomainRenewalsService`); the domain keeps serving through this
-  /// window, cleared back to null the moment any renewal for it succeeds,
-  /// whichever of the balance or Paystack path actually paid it.
+  /// Null means current. Set the day a renewal falls due and is not paid (see
+  /// `DomainRenewalsService`): nothing is ever taken from an agent's balance on
+  /// its own, the agent pays when they choose. The domain keeps serving through
+  /// this window, cleared back to null the moment a payment lands, whichever of
+  /// the balance or Paystack path paid it.
   graceEndsAt     DateTime?       @map("grace_ends_at")
+  /// Which "renewal coming up" email has gone out for the current period:
+  /// 0 none, 1 the one a week ahead, 2 the one a day ahead. Back to 0 whenever
+  /// a payment moves the renewal date on, so each period gets its own pair.
+  reminderStage   Int             @default(0) @map("reminder_stage")
 
   /// The TXT value the agent must publish at `_jkbk-verify.<domain>` to prove
   /// the domain is theirs. Per request, never reused across agents or domains,
