@@ -4,6 +4,7 @@ import { referralLinkFor, sellLinkFor } from '../../lib/origin'
 import { cedis, longDate, shortDate } from '../../lib/format'
 import { STATUS_LABEL, STATUS_TONE } from '../../lib/userStatus'
 import { api, type MyDomainStatus } from '../../lib/api'
+import { liveDomains } from '../../lib/domains'
 import {
   Badge,
   Button,
@@ -34,12 +35,12 @@ export default function Referrals() {
   const { session, subAgents } = useStore()
   const [query, setQuery] = useState('')
 
-  const [domain, setDomain] = useState<MyDomainStatus | null>(null)
+  const [domains, setDomains] = useState<MyDomainStatus[]>([])
   useEffect(() => {
     let live = true
     api
-      .myDomain()
-      .then((result) => live && setDomain(result))
+      .myDomains()
+      .then((result) => live && setDomains(result))
       .catch(() => undefined)
     return () => {
       live = false
@@ -51,8 +52,9 @@ export default function Referrals() {
   // Two different links doing two different jobs.
   const sellLink = sellLinkFor(session.referralCode)
   const referralLink = referralLinkFor(session.referralCode)
-  const domainLive = domain && domain.allowed && domain.active
-  const domainUrl = domainLive ? `https://${domain.domain}` : null
+  const liveList = liveDomains(domains)
+  const domainLive = liveList.length > 0
+  const domainUrl = liveList[0] ? `https://${liveList[0].domain}` : null
 
   const direct = subAgents.filter((a) => a.uplineCode === session.referralCode)
   const indirect = subAgents.filter((a) => a.uplineCode !== session.referralCode)
@@ -121,7 +123,13 @@ export default function Referrals() {
             action={<GlobeIcon className="size-5 text-brand-600 dark:text-brand-300" />}
           />
           <div className="space-y-3 p-4 sm:p-5">
-            <CopyField label="Your domain" value={domainUrl} />
+            {liveList.map((d) => (
+              <CopyField
+                key={d.domain}
+                label={d.mode === 'custom' ? 'Your own domain' : 'Your subdomain'}
+                value={`https://${d.domain}`}
+              />
+            ))}
             <a href={`https://wa.me/?text=${shareDomain}`} target="_blank" rel="noreferrer" className="block">
               <Button block size="lg" variant="whatsapp">
                 <WhatsAppIcon className="size-5" /> Share your domain on WhatsApp

@@ -4,6 +4,7 @@ import { Throttle } from '@nestjs/throttler'
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, MaxLength, Min, ValidateIf } from 'class-validator'
 import type { BillingInterval, DomainMode } from '@prisma/client'
 import { CurrentUser, Roles, type AuthUser } from '../common/auth'
+import { ValidationError } from '../common/domain-errors'
 import { DomainsService } from './domains.service'
 import { DomainRenewalsService } from './domain-renewals.service'
 
@@ -64,6 +65,11 @@ export class ReviewDomainDto {
   reason?: string
 }
 
+function parseMode(value: string): DomainMode {
+  if (value !== 'subdomain' && value !== 'custom') throw new ValidationError('Unknown kind of domain.')
+  return value
+}
+
 /** An agent's own domain, pointed at their shop. */
 @ApiTags('domains')
 @Controller('domains')
@@ -91,6 +97,7 @@ export class DomainsController {
     })
   }
 
+  /** Both of the agent's domains, whichever kinds they have. */
   @Roles('agent')
   @Get('mine')
   mine(@CurrentUser() user: AuthUser) {
@@ -104,30 +111,30 @@ export class DomainsController {
    */
   @Roles('agent')
   @Throttle({ burst: { limit: 6, ttl: 60_000 } })
-  @Post('mine/check')
-  check(@CurrentUser() user: AuthUser) {
-    return this.domains.checkNow(user.id)
+  @Post('mine/:mode/check')
+  check(@CurrentUser() user: AuthUser, @Param('mode') mode: string) {
+    return this.domains.checkNow(user.id, parseMode(mode))
   }
 
-  /** Drop the agent's own domain and go back to the plain /s/&lt;code&gt; link. */
+  /** Drop one of the agent's domains, live or not; the other, if any, is untouched. */
   @Roles('agent')
-  @Delete('mine')
-  remove(@CurrentUser() user: AuthUser) {
-    return this.domains.remove(user.id)
+  @Delete('mine/:mode')
+  remove(@CurrentUser() user: AuthUser, @Param('mode') mode: string) {
+    return this.domains.remove(user.id, parseMode(mode))
   }
 
   /** Retry this cycle's charge from balance, usable in grace or once already deactivated. */
   @Roles('agent')
-  @Post('mine/renew/pay-balance')
-  payByBalance(@CurrentUser() user: AuthUser) {
-    return this.renewals.payByBalance(user.id)
+  @Post('mine/:mode/renew/pay-balance')
+  payByBalance(@CurrentUser() user: AuthUser, @Param('mode') mode: string) {
+    return this.renewals.payByBalance(user.id, parseMode(mode))
   }
 
   /** Start a live Paystack charge for the same, when balance alone can't cover it. */
   @Roles('agent')
-  @Post('mine/renew/pay-paystack')
-  startPaystack(@CurrentUser() user: AuthUser, @Headers('origin') origin?: string) {
-    return this.renewals.startPaystackPayment(user.id, origin)
+  @Post('mine/:mode/renew/pay-paystack')
+  startPaystack(@CurrentUser() user: AuthUser, @Param('mode') mode: string, @Headers('origin') origin?: string) {
+    return this.renewals.startPaystackPayment(user.id, parseMode(mode), origin)
   }
 
   // The return-page confirm for a Paystack renewal lives in

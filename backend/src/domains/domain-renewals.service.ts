@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
+import type { DomainMode } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { PaystackClient } from '../payments/paystack.client'
 import { MailerService } from '../mail/mailer.service'
@@ -253,8 +254,8 @@ export class DomainRenewalsService implements OnApplicationBootstrap, OnModuleDe
    * `DomainsService.chargeCycle` exactly, then reactivates if this was what
    * had been switched off.
    */
-  async payByBalance(userId: string): Promise<{ ok: boolean }> {
-    const domain = await this.prisma.customDomain.findUnique({ where: { userId } })
+  async payByBalance(userId: string, mode: DomainMode): Promise<{ ok: boolean }> {
+    const domain = await this.prisma.customDomain.findUnique({ where: { userId_mode: { userId, mode } } })
     if (!domain) throw new NotFoundError('You have no domain on file.')
     // Only a domain that is actually behind on a payment owes one. A domain
     // that is merely waiting to go live, or was switched off for not reaching
@@ -281,10 +282,11 @@ export class DomainRenewalsService implements OnApplicationBootstrap, OnModuleDe
    */
   async startPaystackPayment(
     userId: string,
+    mode: DomainMode,
     origin: string | undefined,
   ): Promise<{ authorizationUrl: string; reference: string }> {
     const domain = await this.prisma.customDomain.findUnique({
-      where: { userId },
+      where: { userId_mode: { userId, mode } },
       include: { user: { select: { email: true, name: true } } },
     })
     if (!domain) throw new NotFoundError('You have no domain on file.')

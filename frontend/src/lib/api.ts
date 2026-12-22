@@ -1601,7 +1601,8 @@ export const api = {
     }),
 
   // Custom domains, an agent's own request, and its status
-  myDomain: () => request<MyDomainStatus | null>('/domains/mine'),
+  /** Both of the agent's domains, a subdomain and/or one of their own. */
+  myDomains: () => request<MyDomainStatus[]>('/domains/mine'),
 
   /** Agent-facing, never carries `costAmount`. */
   domainPricing: () => request<DomainPrice[]>('/domains/pricing'),
@@ -1609,17 +1610,18 @@ export const api = {
   requestDomain: (input: { mode: DomainMode; label?: string; domain?: string; billingInterval: BillingInterval }) =>
     request<MyDomainStatus>('/domains/request', { method: 'POST', body: input }),
 
-  removeDomain: () => request<void>('/domains/mine', { method: 'DELETE' }),
+  removeDomain: (mode: DomainMode) => request<void>(`/domains/mine/${mode}`, { method: 'DELETE' }),
 
   /** Look for the ownership record and, when everything else is in place, go live. */
-  checkMyDomain: () => request<MyDomainStatus>('/domains/mine/check', { method: 'POST' }),
+  checkMyDomain: (mode: DomainMode) => request<MyDomainStatus>(`/domains/mine/${mode}/check`, { method: 'POST' }),
 
   /** Retry this cycle's charge from balance, usable in grace or once already deactivated. */
-  payDomainByBalance: () => request<{ ok: boolean }>('/domains/mine/renew/pay-balance', { method: 'POST' }),
+  payDomainByBalance: (mode: DomainMode) =>
+    request<{ ok: boolean }>(`/domains/mine/${mode}/renew/pay-balance`, { method: 'POST' }),
 
   /** Starts a live Paystack charge for the same, returns where to send the agent to pay. */
-  startDomainPaystackPayment: () =>
-    request<{ authorizationUrl: string; reference: string }>('/domains/mine/renew/pay-paystack', {
+  startDomainPaystackPayment: (mode: DomainMode) =>
+    request<{ authorizationUrl: string; reference: string }>(`/domains/mine/${mode}/renew/pay-paystack`, {
       method: 'POST',
     }),
 

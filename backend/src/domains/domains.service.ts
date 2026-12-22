@@ -150,7 +150,8 @@ export class DomainsService {
   ): Promise<MineView> {
     const domain = input.mode === 'subdomain' ? this.composeSubdomain(input.label) : this.checkedCustomDomain(input.domain)
     const price = await this.priceFor(input.mode, input.billingInterval)
-    const mine = await this.prisma.customDomain.findUnique({ where: { userId } })
+    // One domain of each kind per agent, so "mine" is the one of THIS kind.
+    const mine = await this.prisma.customDomain.findUnique({ where: { userId_mode: { userId, mode: input.mode } } })
 
     if (mine && mine.domain === domain) {
       if (mine.allowed || mine.reviewedAt === null) {
@@ -159,7 +160,7 @@ export class DomainsService {
           throw new ValidationError('The billing period is fixed while this domain is approved. Remove it first to change it.')
         }
         const updated = await this.prisma.customDomain.update({
-          where: { userId },
+          where: { id: mine.id },
           data: { billingInterval: input.billingInterval, priceAmount: price.priceAmount },
         })
         return this.view(updated)
@@ -198,7 +199,7 @@ export class DomainsService {
     let row
     try {
       row = await this.prisma.customDomain.upsert({
-        where: { userId },
+        where: { userId_mode: { userId, mode: input.mode } },
         create: {
           userId,
           domain,
@@ -277,9 +278,10 @@ export class DomainsService {
     return `${label}.${this.rootDomain()}`
   }
 
-  async mine(userId: string): Promise<MineView | null> {
-    const row = await this.prisma.customDomain.findUnique({ where: { userId } })
-    return row ? this.view(row) : null
+  /** Both of an agent's domains, the subdomain first, whichever they have. */
+  async mine(userId: string): Promise<MineView[]> {
+    const rows = await this.prisma.customDomain.findMany({ where: { userId }, orderBy: { mode: 'asc' } })
+    return rows.map((row) => this.view(row))
   }
 
   /**
@@ -292,8 +294,8 @@ export class DomainsService {
    * a `CustomDomain` row, so there is no history here worth keeping, and
    * `resolve()` stops answering for it the instant the row is gone.
    */
-  async remove(userId: string): Promise<void> {
-    const row = await this.prisma.customDomain.findUnique({ where: { userId } })
+  async remove(userId: string, mode: DomainMode): Promise<void> {
+    const row = await this.prisma.customDomain.findUnique({ where: { userId_mode: { userId, mode } } })
     if (!row) throw new NotFoundError('You have no domain on file.')
 
     // A Paystack payment for this domain that is still being confirmed would,
@@ -305,7 +307,7 @@ export class DomainsService {
     if (inFlight > 0) {
       throw new ConflictError('PAYMENT_IN_FLIGHT', 'A payment for this domain is still being confirmed. Try again in a few minutes.')
     }
-    await this.prisma.customDomain.deleteMany({ where: { userId } })
+    await this.prisma.customDomain.deleteMany({ where: { id: row.id } })
   }
 
   /** The superadmin's review queue. `pending` means never yet decided. */
@@ -503,8 +505,8 @@ export class DomainsService {
    * then try to go live. Rate-limited per domain so a hammered button is a
    * cheap no-op rather than a stream of DNS lookups and outbound requests.
    */
-  async checkNow(userId: string): Promise<MineView> {
-    const row = await this.prisma.customDomain.findUnique({ where: { userId } })
+  async checkNow(userId: string, mode: DomainMode): Promise<MineView> {
+    const row = await this.prisma.customDomain.findUnique({ where: { userId_mode: { userId, mode } } })
     if (!row) throw new NotFoundError('You have no domain on file.')
     if (row.lastCheckedAt && Date.now() - row.lastCheckedAt.getTime() < CHECK_NOW_COOLDOWN_MS) return this.view(row)
 
@@ -513,7 +515,7 @@ export class DomainsService {
     if (fresh.verifiedAt && fresh.allowed && !fresh.active && !fresh.graceEndsAt && !fresh.suspendedAt) {
       await this.tryActivate(fresh.id)
     }
-    const current = await this.prisma.customDomain.findUnique({ where: { userId } })
+    const current = await this.prisma.customDomain.findUnique({ where: { id: row.id } })
     if (!current) throw new NotFoundError('You have no domain on file.')
     return this.view(current)
   }

@@ -60,6 +60,12 @@ function row(over: Partial<Row> = {}): Row {
   }
 }
 
+/** Prisma's compound `userId_mode` key is just two ordinary columns to the fake. */
+function flat(where: Record<string, unknown>): Record<string, unknown> {
+  const { userId_mode: compound, ...rest } = where as { userId_mode?: { userId: string; mode: string } }
+  return compound ? { ...rest, ...compound } : rest
+}
+
 const sameValue = (a: unknown, b: unknown) =>
   a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : (a ?? null) === (b ?? null)
 
@@ -100,16 +106,16 @@ function build(world: World, checks: { ownership?: () => CheckResult | Promise<C
 
   const customDomain = {
     findUnique: async ({ where, include, select }: { where: Partial<Row>; include?: unknown; select?: unknown }) =>
-      withUser(world.rows.find((r) => matches(r, where as never)), include ?? (select && (select as { user?: unknown }).user)) ?? null,
+      withUser(world.rows.find((r) => matches(r, flat(where))), include ?? (select && (select as { user?: unknown }).user)) ?? null,
     findUniqueOrThrow: async ({ where, include }: { where: Partial<Row>; include?: unknown }) => {
-      const found = world.rows.find((r) => matches(r, where as never))
+      const found = world.rows.find((r) => matches(r, flat(where)))
       if (!found) throw new Error('not found')
       return withUser(found, include)
     },
     findMany: async ({ where, include }: { where: Record<string, unknown>; include?: unknown }) =>
-      world.rows.filter((r) => matches(r, where)).map((r) => withUser(r, include)),
+      world.rows.filter((r) => matches(r, flat(where))).map((r) => withUser(r, include)),
     update: async ({ where, data }: { where: Partial<Row>; data: Partial<Row> }) => {
-      const found = world.rows.find((r) => matches(r, where as never))
+      const found = world.rows.find((r) => matches(r, flat(where)))
       if (!found) throw new Error('not found')
       Object.assign(found, data)
       return found
@@ -124,8 +130,9 @@ function build(world: World, checks: { ownership?: () => CheckResult | Promise<C
       world.rows = world.rows.filter((r) => !matches(r, where))
       return { count: before - world.rows.length }
     },
-    upsert: async ({ where, create, update }: { where: { userId: string }; create: Partial<Row>; update: Partial<Row> }) => {
-      const found = world.rows.find((r) => r.userId === where.userId)
+    upsert: async ({ where, create, update }: { where: Record<string, unknown>; create: Partial<Row>; update: Partial<Row> }) => {
+      const key = flat(where)
+      const found = world.rows.find((r) => matches(r, key))
       if (found) return Object.assign(found, update)
       const made = row({ ...create, verifyToken: null, verifiedAt: null, ...create } as Partial<Row>)
       world.rows.push(made)
@@ -275,6 +282,61 @@ test('a name someone else holds is theirs, unless their claim was never proven, 
   const proven = row({ userId: 'owner', domain: 'proven.com', requestedAt: new Date(Date.now() - 400 * HOUR), verifiedAt: new Date() })
   w.rows.push(proven)
   await assert.rejects(service.request('u1', asks('proven.com')), ConflictError)
+})
+
+// ── one of each kind ───────────────────────────────────────────────────────
+
+const ROOT = { PLATFORM_ROOT_DOMAIN: 'jkbkdatahub.com' }
+const asksSub = (label: string) => ({ mode: 'subdomain' as const, label, billingInterval: 'monthly' as const })
+
+test('an agent can hold a subdomain AND a domain of their own, side by side', async () => {
+  const w = world()
+  const { service } = build(w, {}, ROOT)
+  await service.request('u1', asksSub('sage'))
+  await service.request('u1', asks('bundles.yramz.site'))
+  const mine = await service.mine('u1')
+  assert.deepEqual(mine.map((d) => d.domain).sort(), ['bundles.yramz.site', 'sage.jkbkdatahub.com'])
+  assert.equal(w.rows.length, 2)
+})
+
+test('a live domain of one kind does not block asking for the other kind', async () => {
+  const live = row({ userId: 'u1', mode: 'custom', domain: 'kofi.com', allowed: true, active: true, verifiedAt: new Date() })
+  const w = world({ rows: [live] })
+  const { service } = build(w, {}, ROOT)
+  const sub = await service.request('u1', asksSub('kofi'))
+  assert.equal(sub.domain, 'kofi.jkbkdatahub.com')
+  assert.equal(live.active, true, 'the live own domain is untouched')
+  // But within one kind, replacing a live one is still refused.
+  await assert.rejects(service.request('u1', asks('other.com')), (error) => error instanceof ConflictError && error.code === 'DOMAIN_LIVE')
+})
+
+test('removing one kind leaves the other alone, and each is billed and charged on its own', async () => {
+  const sub = ready({ userId: 'u1', mode: 'subdomain', domain: 'sage.jkbkdatahub.com', priceAmount: 500 })
+  const own = ready({ userId: 'u1', mode: 'custom', domain: 'bundles.yramz.site', priceAmount: 1000 })
+  const w = world({ rows: [sub, own], balances: { u1: 5000 } })
+  const { service } = build(w, {}, ROOT)
+
+  assert.equal((await service.tryActivate(sub.id)).ok, true)
+  assert.equal(w.balances.u1, 4500)
+  assert.equal(own.active, false, 'the other is not switched on by the first')
+  assert.equal((await service.tryActivate(own.id)).ok, true)
+  assert.equal(w.balances.u1, 3500)
+
+  await service.remove('u1', 'subdomain')
+  assert.deepEqual(w.rows.map((r) => r.domain), ['bundles.yramz.site'])
+  assert.equal(own.active, true)
+  await assert.rejects(service.remove('u1', 'subdomain'), /no domain/i)
+})
+
+test('"Check now" works on the kind it was asked about, not the other', async () => {
+  const sub = row({ userId: 'u1', mode: 'subdomain', domain: 'sage.jkbkdatahub.com', allowed: true, verifiedAt: new Date() })
+  const own = row({ userId: 'u1', mode: 'custom', domain: 'bundles.yramz.site', allowed: true })
+  const w = world({ rows: [sub, own], balances: { u1: 5000 } })
+  const { service } = build(w, {}, ROOT)
+  const view = await service.checkNow('u1', 'custom')
+  assert.equal(view.domain, 'bundles.yramz.site')
+  assert.equal(own.active, true)
+  assert.equal(sub.active, false)
 })
 
 // ── ownership ──────────────────────────────────────────────────────────────
@@ -457,9 +519,9 @@ test('removing a domain waits out a payment that is still being confirmed', asyn
   const r = ready({ userId: 'u1' })
   const w = world({ rows: [r], renewals: [{ domainId: r.id, status: 'pending', amount: 1000, createdAt: new Date() }] })
   const { service } = build(w)
-  await assert.rejects(service.remove('u1'), (error) => error instanceof ConflictError && error.code === 'PAYMENT_IN_FLIGHT')
+  await assert.rejects(service.remove('u1', 'custom'), (error) => error instanceof ConflictError && error.code === 'PAYMENT_IN_FLIGHT')
   w.renewals[0].createdAt = new Date(Date.now() - 2 * HOUR)
-  await service.remove('u1')
+  await service.remove('u1', 'custom')
   assert.equal(w.rows.length, 0)
 })
 
@@ -468,11 +530,11 @@ test('"Check now" proves ownership, goes live, and a hammered button does no ext
   const w = world({ rows: [r], balances: { u1: 5000 } })
   let lookups = 0
   const { service } = build(w, { ownership: () => { lookups += 1; return { ok: true } } })
-  const view = await service.checkNow('u1')
+  const view = await service.checkNow('u1', 'custom')
   assert.equal(view.verified, true)
   assert.equal(view.active, true)
   assert.equal(lookups, 1)
-  const again = await service.checkNow('u1')
+  const again = await service.checkNow('u1', 'custom')
   assert.equal(again.active, true)
   assert.equal(lookups, 1)
 })
