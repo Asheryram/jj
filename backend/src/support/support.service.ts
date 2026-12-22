@@ -70,26 +70,66 @@ export class SupportService {
     this.log.log(`support report (${input.kind}) from ${input.phone} sent to ${this.inbox}`)
 
     // What we know about the order and how to reach them, for staff only. A
-    // side effect: the report is already with support, so a failure here is
-    // logged and never shown to the customer.
-    const recipients = this.briefRecipients
-    if (recipients.length === 0) {
-      this.log.warn('SUPPORT_BRIEF_TO is not set, so no staff brief was sent for this report')
-    }
-    for (const to of recipients) {
-      const brief = supportBrief(to, input, user, {
-        lookup,
-        adminLink:
-          lookup.state === 'found'
-            ? appUrl(this.config, `/admin/orders?ref=${encodeURIComponent(lookup.order.reference)}`)
-            : undefined,
-      })
-      await this.mailer.send(brief).catch((error: unknown) => this.log.warn(`staff brief to ${to} failed: ${String(error)}`))
+    // side effect: the report is already with support, so nothing here may
+    // fail the request.
+    try {
+      const assignee = await this.nextOnDuty()
+      const recipients = assignee ? [assignee.email] : this.briefRecipients
+      if (recipients.length === 0) {
+        this.log.warn('nobody is on support duty and SUPPORT_BRIEF_TO is not set, so no staff brief was sent')
+      }
+      for (const to of recipients) {
+        const brief = supportBrief(to, input, user, {
+          lookup,
+          assignedTo: assignee?.name,
+          adminLink:
+            lookup.state === 'found'
+              ? appUrl(this.config, `/admin/orders?ref=${encodeURIComponent(lookup.order.reference)}`)
+              : undefined,
+        })
+        await this.mailer.send(brief).catch((error: unknown) => this.log.warn(`staff brief to ${to} failed: ${String(error)}`))
+      }
+    } catch (error) {
+      this.log.warn(`staff brief not sent: ${String(error)}`)
     }
     return { sent: true }
   }
 
-  /** SUPPORT_BRIEF_TO, comma separated: who gets the order details and call buttons. Never the help desk address. */
+  /**
+   * The next person on duty, in turn: whoever has waited longest since they
+   * were last handed a report (never handed one counts as longest). Marked
+   * handed at once, so the next report goes to the next person.
+   */
+  async nextOnDuty(): Promise<{ id: string; name: string; email: string } | null> {
+    const person = await this.prisma.user.findFirst({
+      where: { role: { in: ['admin', 'superadmin'] }, status: 'active', supportOnDuty: true },
+      orderBy: [{ supportLastAssignedAt: { sort: 'asc', nulls: 'first' } }, { name: 'asc' }],
+      select: { id: true, name: true, email: true },
+    })
+    if (!person) return null
+    await this.prisma.user.update({ where: { id: person.id }, data: { supportLastAssignedAt: new Date() } })
+    return person
+  }
+
+  /** Whether the caller is on duty, and who is, for the switch on the admin screen. */
+  async duty(user: AuthUser): Promise<{ onDuty: boolean; team: { name: string }[] }> {
+    const [me, team] = await Promise.all([
+      this.prisma.user.findUnique({ where: { id: user.id }, select: { supportOnDuty: true } }),
+      this.prisma.user.findMany({
+        where: { role: { in: ['admin', 'superadmin'] }, status: 'active', supportOnDuty: true },
+        orderBy: { name: 'asc' },
+        select: { name: true },
+      }),
+    ])
+    return { onDuty: me?.supportOnDuty ?? false, team }
+  }
+
+  async setDuty(user: AuthUser, onDuty: boolean) {
+    await this.prisma.user.update({ where: { id: user.id }, data: { supportOnDuty: onDuty } })
+    return this.duty(user)
+  }
+
+  /** SUPPORT_BRIEF_TO, comma separated: only used when nobody is on duty. Never the help desk address. */
   get briefRecipients(): string[] {
     return (this.config.get<string>('SUPPORT_BRIEF_TO') ?? '')
       .split(',')

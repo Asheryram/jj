@@ -49,6 +49,8 @@ const VERIFIED_TEXT: Record<OrderVerification, string> = {
 }
 
 export interface SupportMailContext {
+  /** Who the brief was handed to, so it is clear one person owns this. */
+  assignedTo?: string
   lookup?: OrderLookup
   /** Where to open the order in the admin, when it was found. */
   adminLink?: string
@@ -164,6 +166,7 @@ export function supportBrief(
         ]
       : []),
     'ABOUT THEM',
+    ...(context.assignedTo ? [`Handled by: ${context.assignedTo}`] : []),
     `Name: ${name}`,
     `Problem: ${kind.label}`,
     `Signed in as: ${signedIn}`,
@@ -225,6 +228,7 @@ export function supportBrief(
      </div>
      ${orderHtml}
      <table role="presentation" style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0">
+       ${context.assignedTo ? row('Handled by', escape(context.assignedTo)) : ''}
        ${row('Name', escape(name))}
        ${row('Phone', escape(spaced(input.phone)))}
        ${row('Email', email ? escape(email) : '<span style="color:#b45309">Not given, reach them by phone</span>')}

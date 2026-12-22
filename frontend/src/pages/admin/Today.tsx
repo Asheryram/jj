@@ -4,6 +4,7 @@ import { api, ApiError, type InboxItem } from '../../lib/api'
 import { cedis, dateTime } from '../../lib/format'
 import { Button, Callout, Card, EmptyState, PageHead, Spinner, cn } from '../../components/ui'
 import { CheckIcon, RefreshIcon } from '../../components/icons'
+import { SupportDutyCard } from './SupportDutyCard'
 
 const URGENCY = {
   1: { label: 'Now', stripe: 'bg-red-500', text: 'text-red-700 dark:text-red-400' },
@@ -54,6 +55,8 @@ export default function Today() {
           </Button>
         }
       />
+
+      <SupportDutyCard />
 
       {error && <Callout tone="danger" className="mb-3">{error}</Callout>}
 
