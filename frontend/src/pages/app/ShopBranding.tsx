@@ -1114,7 +1114,7 @@ function DomainSlot({
                   {!priceSet
                     ? 'Domains are not open for requests yet. Please check back soon.'
                     : currentPrice > 0
-                      ? `${cedis(currentPrice)} ${interval}, charged from your balance only once this is approved, proven yours and actually reaching us, then again every ${interval === 'monthly' ? 'month' : 'year'}. The price you get now is the price you keep.`
+                      ? `${cedis(currentPrice)} ${interval}. You pay it once this is approved, proven yours and actually reaching us, then again every ${interval === 'monthly' ? 'month' : 'year'}. Nothing is taken from your balance on its own. The price you get now is the price you keep.`
                       : 'Free, nothing is charged.'}
                 </Callout>
               </>
