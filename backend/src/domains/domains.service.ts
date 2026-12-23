@@ -67,12 +67,13 @@ export interface DomainPriceView {
   mode: DomainMode
   interval: BillingInterval
   /**
-   * Asher's own wholesale cost, pesewas. Present only for an admin/superadmin
-   * caller, the same "hidden from agents" treatment `supplierCost` gets on a
-   * catalogue product, see `toPublicProduct`.
+   * The platform's part (the superadmin's), pesewas. Present only for an
+   * admin/superadmin caller: an agent only ever sees the total.
    */
   costAmount?: number
-  /** What an agent actually pays, pesewas. Always present. */
+  /** The admin's own part, pesewas, added on top of the platform's. Admin/superadmin callers only. */
+  adminAmount?: number
+  /** What an agent actually pays: the platform's part plus the admin's part. Always present. */
   priceAmount: number
   /** False until an admin has saved a price on purpose; requests stay closed until then. */
   priceSet: boolean
@@ -815,44 +816,41 @@ export class DomainsService {
         return {
           mode,
           interval,
-          priceAmount: row?.priceAmount ?? 0,
+          // What the agent pays is the two parts added together, each set by its own role.
+          priceAmount: (row?.costAmount ?? 0) + (row?.priceAmount ?? 0),
           priceSet: Boolean(row?.priceSetAt),
-          ...(includeCost ? { costAmount: row?.costAmount ?? 0 } : {}),
+          ...(includeCost ? { costAmount: row?.costAmount ?? 0, adminAmount: row?.priceAmount ?? 0 } : {}),
         }
       }),
     )
   }
 
-  /** Asher's own cost, superadmin only, enforced by the controller's `@Roles`. */
+  /**
+   * The platform's part of the price, superadmin only, enforced by the
+   * controller's `@Roles`. Added to the admin's part to make what an agent
+   * pays. Saving it is also a deliberate decision that domains are priced.
+   */
   async setCost(mode: DomainMode, interval: BillingInterval, costAmount: number): Promise<DomainPriceView[]> {
     if (!Number.isInteger(costAmount) || costAmount < 0) {
-      throw new ValidationError('A cost is a whole number of pesewas, 0 or more.')
+      throw new ValidationError('An amount is a whole number of pesewas, 0 or more.')
     }
     await this.prisma.domainPricing.upsert({
       where: { mode_interval: { mode, interval } },
-      create: { mode, interval, costAmount },
-      update: { costAmount },
+      create: { mode, interval, costAmount, priceSetAt: new Date() },
+      update: { costAmount, priceSetAt: new Date() },
     })
     this.log.warn(`domain pricing ${mode}/${interval}: cost set to ${costAmount}`)
     return this.pricingList(true)
   }
 
   /**
-   * James's own retail price, admin only. Never below `costAmount`, the same
-   * `sale_price = supplier_cost + margin` invariant `domain/pricing.ts`
-   * enforces for a catalogue product, applied here to what an agent pays
-   * per billing cycle instead of per sale.
+   * The admin's own part of the price (James's), added on top of the
+   * platform's part (`setCost`). The agent pays the sum, so neither role can
+   * change the other's part. 0 is allowed, on purpose: it means "nothing on top".
    */
   async setPrice(mode: DomainMode, interval: BillingInterval, priceAmount: number): Promise<DomainPriceView[]> {
     if (!Number.isInteger(priceAmount) || priceAmount < 0) {
-      throw new ValidationError('A price is a whole number of pesewas, 0 or more.')
-    }
-    const existing = await this.prisma.domainPricing.findUnique({ where: { mode_interval: { mode, interval } } })
-    const cost = existing?.costAmount ?? 0
-    if (priceAmount < cost) {
-      throw new ValidationError(
-        `That's below Asher's own cost for this, GHS ${(cost / 100).toFixed(2)}. Ask him to lower it first, or set a price at or above it.`,
-      )
+      throw new ValidationError('An amount is a whole number of pesewas, 0 or more.')
     }
     await this.prisma.domainPricing.upsert({
       where: { mode_interval: { mode, interval } },
@@ -874,7 +872,8 @@ export class DomainsService {
     if (!row?.priceSetAt) {
       throw new ValidationError('Domains are not open for requests yet. Please check back soon.')
     }
-    return { priceAmount: row.priceAmount }
+    // The platform's part plus the admin's part: what the agent is quoted, and keeps.
+    return { priceAmount: (row.costAmount ?? 0) + row.priceAmount }
   }
 
   /**

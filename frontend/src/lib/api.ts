@@ -951,8 +951,11 @@ export interface AdminDomainRow extends MyDomainStatus {
 export interface DomainPrice {
   mode: DomainMode
   interval: BillingInterval
-  /** Only present for an admin/superadmin caller. */
+  /** The platform's (superadmin's) part of the price. Only present for an admin/superadmin caller. */
   costAmount?: number
+  /** The admin's own part, added on top. Only present for an admin/superadmin caller. */
+  adminAmount?: number
+  /** What an agent pays: the two parts added together. */
   priceAmount: number
   /** False until an admin saved a price on purpose; requests stay closed until then. */
   priceSet: boolean
