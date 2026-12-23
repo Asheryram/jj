@@ -83,7 +83,6 @@ function DomainPricingCard() {
 
   const isSuperadmin = session?.role === 'superadmin'
   const isAdmin = session?.role === 'admin'
-  const canEditCost = isSuperadmin
 
   const load = useCallback(async () => {
     try {
@@ -160,19 +159,19 @@ function DomainPricingCard() {
                           {INTERVAL_LABEL[interval]}
                         </p>
                         {(['cost', 'price'] as const).map((field) => {
+                          // Each role edits only its own part: the superadmin the platform's, an admin theirs.
+                          const mine: 'cost' | 'price' = isSuperadmin ? 'cost' : 'price'
                           const key = `${mode}:${interval}:${field}`
-                          const editable = field === 'price' || canEditCost
                           const unset = row && !row.priceSet
-                          const label = field === 'cost' ? "Platform's part (GHS)" : "Admin's part (GHS)"
-                          if (!editable) {
+                          if (field !== mine) {
+                            const other = field === 'cost' ? row?.costAmount ?? 0 : row?.adminAmount ?? 0
                             return (
-                              <Field key={key} label={label} htmlFor={`price-${key}`}>
-                                <p id={`price-${key}`} className="text-sm text-slate-700 dark:text-slate-200">
-                                  {cedis(row?.costAmount ?? 0)} <span className="text-slate-400">(set by the superadmin)</span>
-                                </p>
-                              </Field>
+                              <p key={key} className="text-sm text-slate-500 dark:text-slate-400">
+                                {field === 'cost' ? "Platform's part" : "Admin's part"}: {cedis(other)}
+                              </p>
                             )
                           }
+                          const label = field === 'cost' ? `${INTERVAL_LABEL[interval]}: platform's part (GHS)` : `${INTERVAL_LABEL[interval]}: admin's part (GHS)`
                           return (
                             <Field key={key} label={label} htmlFor={`price-${key}`}>
                               <div className="flex gap-2">
