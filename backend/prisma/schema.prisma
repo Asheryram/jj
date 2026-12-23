@@ -1484,16 +1484,14 @@ enum BillingInterval {
 
 /// What a domain costs, one row per (mode, interval) pair, so four rows in
 /// total: subdomain/monthly, subdomain/yearly, custom/monthly,
-/// custom/yearly. Two prices on each, not one, because two different
-/// people set them and mean two different things by "price": `costAmount`
-/// is Asher's own wholesale cost for running this at all (wildcard
-/// hosting, cert issuance, the registrar relationship), only he can set
-/// it, the same review authority as `CustomDomain` itself
-/// (`AdminDomainsController`). `priceAmount` is what James actually
-/// charges an agent, his own retail markup on top, and must never be set
-/// below `costAmount`, the exact `sale_price = supplier_cost + margin`
-/// invariant `domain/pricing.ts` already enforces for catalogue products,
-/// applied here to a recurring charge instead of a one-off sale.
+/// custom/yearly. What an agent pays is TWO parts ADDED together, each set by
+/// its own role so neither can change the other's:
+///   - `costAmount`: the platform's part, set only by the superadmin (Asher),
+///     the same review authority as `CustomDomain` itself.
+///   - `priceAmount`: the admin's part (James), on top of the platform's.
+/// The agent pays `costAmount + priceAmount`, snapshotted onto the domain at
+/// request time. (The column names are older than this rule; they keep their
+/// names so no data had to move.)
 model DomainPricing {
   id String @id @default(uuid())
 

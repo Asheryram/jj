@@ -207,14 +207,14 @@ export class DomainPricingController {
     return this.domains.pricingList(true)
   }
 
-  /** Asher's own wholesale cost. */
+  /** The platform's part of the price (the superadmin's). */
   @Patch('cost')
   @Roles('superadmin')
   setCost(@Body() dto: SetDomainPriceDto) {
     return this.domains.setCost(dto.mode, dto.interval, dto.amount)
   }
 
-  /** James's own retail price, must clear `costAmount`. */
+  /** The admin's own part of the price, added on top of the platform's part. */
   @Patch('price')
   @Roles('admin')
   setPrice(@Body() dto: SetDomainPriceDto) {

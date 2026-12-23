@@ -93,7 +93,7 @@ function matches(r: Record<string, unknown>, where: Record<string, unknown>): bo
 interface World {
   rows: Row[]
   balances: Record<string, number>
-  pricing: Record<string, { priceAmount: number; priceSetAt: Date | null }>
+  pricing: Record<string, { priceAmount: number; costAmount?: number; priceSetAt: Date | null }>
   renewals: { domainId: string; status: string; amount: number; createdAt: Date }[]
   earnings: number
   roles: Record<string, { role: string; status: string; name: string; email: string }>
@@ -157,6 +157,25 @@ function build(world: World, checks: { ownership?: () => CheckResult | Promise<C
     domainPricing: {
       findUnique: async ({ where }: { where: { mode_interval: { mode: string; interval: string } } }) =>
         world.pricing[`${where.mode_interval.mode}:${where.mode_interval.interval}`] ?? null,
+      findMany: async () =>
+        Object.entries(world.pricing).map(([key, row]) => {
+          const [mode, interval] = key.split(':')
+          return { mode, interval, costAmount: 0, ...row }
+        }),
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { mode_interval: { mode: string; interval: string } }
+        create: Record<string, unknown>
+        update: Record<string, unknown>
+      }) => {
+        const key = `${where.mode_interval.mode}:${where.mode_interval.interval}`
+        const existing = world.pricing[key]
+        world.pricing[key] = { priceAmount: 0, costAmount: 0, priceSetAt: null, ...(existing ?? create), ...(existing ? update : {}) } as never
+        return world.pricing[key]
+      },
     },
     domainRenewal: {
       count: async ({ where }: { where: { domainId: string; status: string; createdAt: { gte: Date } } }) =>
@@ -220,6 +239,14 @@ test('requests stay closed until a price was set on purpose, a bare 0 row is not
   w.pricing['custom:monthly'] = { priceAmount: 0, priceSetAt: new Date() }
   const view = await service.request('u1', asks('kofi.com'))
   assert.equal(view.priceAmount, 0)
+})
+
+test('the price an agent is quoted and keeps is the platform part plus the admin part', async () => {
+  const w = world({ pricing: { 'custom:monthly': { costAmount: 500, priceAmount: 300, priceSetAt: new Date() } } })
+  const { service } = build(w)
+  const view = await service.request('u1', asks('kofi.com'))
+  assert.equal(view.priceAmount, 800)
+  assert.equal(w.rows[0].priceAmount, 800, 'snapshotted as the sum')
 })
 
 test('an agent cannot claim our own domain, the app address, or a name that is not public', async () => {
@@ -748,4 +775,29 @@ test('a suspended domain owes nothing and cannot be paid back on', async () => {
   const w = world({ rows: [r], balances: { u1: 5000 }, roles: kofi })
   const { sweeper } = renewals(w)
   await assert.rejects(sweeper.payByBalance('u1', 'custom'), (error) => error instanceof ConflictError)
+})
+
+test('what an agent pays is the platform part plus the admin part, each set by its own role', async () => {
+  const w = world({ pricing: {} })
+  const { service } = build(w)
+
+  // Never saved: closed.
+  await assert.rejects(service.request('u1', { mode: 'custom', billingInterval: 'monthly', domain: 'bundles.example.com' } as never))
+
+  // The superadmin saves the platform's part: that alone opens it, the admin part is 0 on purpose.
+  await service.setCost('custom', 'monthly', 500)
+  const publicView = (await service.pricingList(false)).find((p) => p.mode === 'custom' && p.interval === 'monthly')!
+  assert.equal(publicView.priceAmount, 500)
+  assert.equal('costAmount' in publicView, false, 'agents only ever see the total')
+  assert.equal('adminAmount' in publicView, false)
+
+  // The admin adds theirs on top; the agent pays the sum.
+  await service.setPrice('custom', 'monthly', 300)
+  const adminView = (await service.pricingList(true)).find((p) => p.mode === 'custom' && p.interval === 'monthly')!
+  assert.deepEqual([adminView.costAmount, adminView.adminAmount, adminView.priceAmount], [500, 300, 800])
+
+  // Neither role can overwrite the other's part, and there is no "below cost" rule any more.
+  await service.setPrice('custom', 'monthly', 0)
+  const after = (await service.pricingList(true)).find((p) => p.mode === 'custom' && p.interval === 'monthly')!
+  assert.deepEqual([after.costAmount, after.adminAmount, after.priceAmount], [500, 0, 500])
 })

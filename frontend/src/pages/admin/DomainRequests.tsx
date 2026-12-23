@@ -92,7 +92,7 @@ function DomainPricingCard() {
       const next: Record<string, string> = {}
       for (const row of priceRows) {
         next[`${row.mode}:${row.interval}:cost`] = ((row.costAmount ?? 0) / 100).toFixed(2)
-        next[`${row.mode}:${row.interval}:price`] = (row.priceAmount / 100).toFixed(2)
+        next[`${row.mode}:${row.interval}:price`] = ((row.adminAmount ?? 0) / 100).toFixed(2)
       }
       setDrafts(next)
     } catch {
@@ -118,7 +118,7 @@ function DomainPricingCard() {
     try {
       const updated = field === 'cost' ? await api.setDomainCost(mode, interval, amount) : await api.setDomainPrice(mode, interval, amount)
       setRows(updated)
-      pushToast({ tone: 'success', title: `${MODE_LABEL[mode]} ${INTERVAL_LABEL[interval]} ${field} set to ${cedis(amount)}` })
+      pushToast({ tone: 'success', title: `${MODE_LABEL[mode]} ${INTERVAL_LABEL[interval]}: ${field === 'cost' ? "platform's part" : "admin's part"} set to ${cedis(amount)}` })
     } catch (caught) {
       pushToast({
         tone: 'error',
@@ -133,11 +133,7 @@ function DomainPricingCard() {
     <Card className="mt-3">
       <CardHead
         title="Domain pricing"
-        subtitle={
-          canEditCost
-            ? "Your own wholesale cost, and the price an agent pays. The price must not be below the cost."
-            : "What an agent pays. Must clear Asher's own cost."
-        }
+        subtitle="What an agent pays is the platform's part plus the admin's part, added together. Each is set by its own role."
       />
       <div className="p-4 sm:p-5">
         {rows === null ? (
@@ -155,53 +151,62 @@ function DomainPricingCard() {
             {(['subdomain', 'custom'] as const).map((mode) => (
               <div key={mode} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3.5">
                 <p className="mb-2 text-sm font-semibold text-slate-800 dark:text-slate-100">{MODE_LABEL[mode]}</p>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {(['monthly', 'yearly'] as const).flatMap((interval) => {
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {(['monthly', 'yearly'] as const).map((interval) => {
                     const row = rows.find((r) => r.mode === mode && r.interval === interval)
-                    // Asher (superadmin) sets the cost AND can set the price; James (admin) only the price.
-                    const fields: ('cost' | 'price')[] = isSuperadmin ? ['cost', 'price'] : ['price']
-                    return fields.map((field) => {
-                      const key = `${mode}:${interval}:${field}`
-                      const unset = field === 'price' && row && !row.priceSet
-                      return (
-                        <Field
-                          key={key}
-                          label={`${INTERVAL_LABEL[interval]} ${field} (GHS)`}
-                          htmlFor={`price-${key}`}
-                          hint={
-                            unset
-                              ? 'Not set yet. Agents cannot request this until you save it (0 is allowed, on purpose).'
-                              : field === 'cost'
-                                ? 'Your own wholesale cost. The price must not be below it.'
-                                : undefined
+                    return (
+                      <div key={interval} className="space-y-2.5">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          {INTERVAL_LABEL[interval]}
+                        </p>
+                        {(['cost', 'price'] as const).map((field) => {
+                          const key = `${mode}:${interval}:${field}`
+                          const editable = field === 'price' || canEditCost
+                          const unset = row && !row.priceSet
+                          const label = field === 'cost' ? "Platform's part (GHS)" : "Admin's part (GHS)"
+                          if (!editable) {
+                            return (
+                              <Field key={key} label={label} htmlFor={`price-${key}`}>
+                                <p id={`price-${key}`} className="text-sm text-slate-700 dark:text-slate-200">
+                                  {cedis(row?.costAmount ?? 0)} <span className="text-slate-400">(set by the superadmin)</span>
+                                </p>
+                              </Field>
+                            )
                           }
-                        >
-                          <div className="flex gap-2">
-                            <TextInput
-                              id={`price-${key}`}
-                              inputMode="decimal"
-                              value={drafts[key] ?? '0.00'}
-                              disabled={savingKey === key}
-                              onChange={(event) =>
-                                setDrafts((prev) => ({ ...prev, [key]: event.target.value.replace(/[^0-9.]/g, '') }))
-                              }
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter') void save(mode, interval, field)
-                              }}
-                            />
-                            <Button
-                              size="sm"
-                              variant={unset ? 'primary' : 'outline'}
-                              className="shrink-0"
-                              loading={savingKey === key}
-                              onClick={() => void save(mode, interval, field)}
-                            >
-                              Save
-                            </Button>
-                          </div>
-                        </Field>
-                      )
-                    })
+                          return (
+                            <Field key={key} label={label} htmlFor={`price-${key}`}>
+                              <div className="flex gap-2">
+                                <TextInput
+                                  id={`price-${key}`}
+                                  inputMode="decimal"
+                                  value={drafts[key] ?? '0.00'}
+                                  disabled={savingKey === key}
+                                  onChange={(event) =>
+                                    setDrafts((prev) => ({ ...prev, [key]: event.target.value.replace(/[^0-9.]/g, '') }))
+                                  }
+                                  onKeyDown={(event) => {
+                                    if (event.key === 'Enter') void save(mode, interval, field)
+                                  }}
+                                />
+                                <Button
+                                  size="sm"
+                                  variant={unset ? 'primary' : 'outline'}
+                                  className="shrink-0"
+                                  loading={savingKey === key}
+                                  onClick={() => void save(mode, interval, field)}
+                                >
+                                  Save
+                                </Button>
+                              </div>
+                            </Field>
+                          )
+                        })}
+                        <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                          Agent pays {cedis(row?.priceAmount ?? 0)}
+                          {row && !row.priceSet && <span className="ml-1 font-normal text-amber-600">(not set yet)</span>}
+                        </p>
+                      </div>
+                    )
                   })}
                 </div>
               </div>
