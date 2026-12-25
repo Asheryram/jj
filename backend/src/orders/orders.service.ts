@@ -116,6 +116,8 @@ export class OrdersService {
     }
 
     const buyerPhone = dto.buyerPhone ?? dto.recipient
+    // Optional, for the three order notices. Blank means none, never an error.
+    const buyerEmail = dto.buyerEmail?.trim().toLowerCase() || null
 
     /**
      * Refuse before any money moves, not after.
@@ -223,6 +225,7 @@ export class OrdersService {
               paidWith: dto.payWith,
               buyer: dto.buyerName?.trim() || user?.name || 'Guest',
               buyerPhone,
+              buyerEmail,
               buyerUserId: user?.id ?? null,
             },
           })

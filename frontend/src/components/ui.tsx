@@ -308,6 +308,21 @@ const BADGE_TONES: Record<BadgeTone, string> = {
   onBrand: 'bg-white/15 text-white',
 }
 
+/**
+ * Whether the buyer's order emails went out. Nothing for an order with no
+ * address, so the many orders without one stay uncluttered.
+ */
+export function EmailBadge({ status, className }: { status?: 'none' | 'pending' | 'sent' | 'failed'; className?: string }) {
+  if (!status || status === 'none') return null
+  const label = { pending: 'Email queued', sent: 'Email sent', failed: 'Email failed' }[status]
+  const tone: BadgeTone = status === 'failed' ? 'danger' : status === 'sent' ? 'success' : 'neutral'
+  return (
+    <Badge tone={tone} className={className}>
+      ✉ {label}
+    </Badge>
+  )
+}
+
 export function Badge({
   tone = 'neutral',
   children,

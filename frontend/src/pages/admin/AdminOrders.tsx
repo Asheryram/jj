@@ -22,6 +22,7 @@ import {
   StatTile,
   Spinner,
   StatusBadge,
+  EmailBadge,
   TableWrap,
   TextInput,
   cn,
@@ -617,7 +618,7 @@ export default function AdminOrders() {
                         <Badge tone="neutral">Direct sale</Badge>
                       )}
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        to {order.recipient}{order.buyer ? ` · ${order.buyer}` : ''} · {dateTime(order.createdAt)}
+                        to {order.recipient}{order.buyer ? ` · ${order.buyer}` : ''}{order.buyerEmail ? ` · ${order.buyerEmail}` : ''} · {dateTime(order.createdAt)}
                       </p>
                     </div>
 
@@ -696,7 +697,7 @@ export default function AdminOrders() {
                         <Badge tone="neutral">Direct sale</Badge>
                       )}
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        {order.buyer} · {dateTime(order.createdAt)}
+                        {order.buyer}{order.buyerEmail ? ` · ${order.buyerEmail}` : ''} · {dateTime(order.createdAt)}
                       </p>
                     </Td>
                     <Td className="tabular">{order.recipient}</Td>
@@ -926,6 +927,7 @@ function OrderStatusDetails({ order, onWhy }: { order: Order; onWhy: () => void 
       ) : (
         <StatusBadge status={order.status} />
       )}
+      <EmailBadge status={order.emailStatus} className="ml-1.5" />
       {order.dispatchUnresolved && (
         <span
           className="ml-1.5 inline-block"

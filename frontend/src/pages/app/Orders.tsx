@@ -12,6 +12,7 @@ import {
   Callout,
   Card,
   CopyField,
+  EmailBadge,
   EmptyState,
   Modal,
   NetworkChip,
@@ -265,6 +266,7 @@ export default function Orders() {
                     <Td className="tabular">{order.recipient}</Td>
                     <Td>
                       <OrderStatus order={order} />
+                      <EmailBadge status={order.emailStatus} className="ml-1.5" />
                       {order.refunded && (
                         <Badge tone="info" className="ml-1.5">
                           Refunded
@@ -351,6 +353,7 @@ function OrderDetail({
               <div className="mt-1.5 flex items-center gap-2">
                 <NetworkChip network={order.network} />
                 <OrderStatus order={order} />
+                <EmailBadge status={order.emailStatus} />
               </div>
             </div>
             <p className="tabular text-xl font-bold text-brand-800 dark:text-brand-300">{cedis(order.salePrice)}</p>

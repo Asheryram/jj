@@ -8,6 +8,7 @@ import { GmplWebhookController } from '../supplier/gmpl-webhook.controller'
 import { ReconcilerService } from '../supplier/reconciler.service'
 import { ApprovalsService } from './approvals.service'
 import { RefundsService } from './refunds.service'
+import { OrderNoticesService } from './order-notices.service'
 import { PaymentsModule } from '../payments/payments.module'
 import { NumbersModule } from '../numbers/numbers.module'
 
@@ -18,7 +19,7 @@ import { NumbersModule } from '../numbers/numbers.module'
   // Splitting them out would mean exporting the ledger writer, which is exactly
   // the thing that should have one owner.
   controllers: [OrdersController, DatahubWebhookController, GmplWebhookController],
-  providers: [OrdersService, ReconcilerService, ApprovalsService, RefundsService],
+  providers: [OrdersService, ReconcilerService, ApprovalsService, RefundsService, OrderNoticesService],
   exports: [OrdersService, ReconcilerService, ApprovalsService, RefundsService],
 })
 export class OrdersModule {}

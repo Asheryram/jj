@@ -78,6 +78,8 @@ export interface PlaceOrderInput {
   recipient: string
   buyerName: string
   buyerPhone: string
+  /** Optional: where the three order notices go. Left out when blank. */
+  buyerEmail?: string
   payWith: Order['paidWith']
   sellerCode: string | null
 }
@@ -970,6 +972,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       recipient,
       buyerName,
       buyerPhone,
+      buyerEmail,
       payWith,
       sellerCode: code,
     }: PlaceOrderInput): Promise<Order & { paymentUrl?: string }> => {
@@ -977,6 +980,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         productId: product.id,
         recipient,
         buyerPhone,
+        ...(buyerEmail ? { buyerEmail } : {}),
         buyerName,
         payWith,
         sellerCode: code,

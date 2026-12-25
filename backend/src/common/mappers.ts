@@ -111,6 +111,18 @@ export function toPublicProduct(row: ProductRow) {
   return rest
 }
 
+/**
+ * What the buyer-email feature did for this order, as a badge:
+ * none (no address), pending (nothing sent yet), sent, failed.
+ */
+export function emailStatusOf(
+  row: Pick<Order, 'buyerEmail' | 'emailFailure' | 'emailReceivedAt' | 'emailDeliveredAt' | 'emailRefundedAt'>,
+): 'none' | 'pending' | 'sent' | 'failed' {
+  if (!row.buyerEmail) return 'none'
+  if (row.emailFailure) return 'failed'
+  return row.emailReceivedAt || row.emailDeliveredAt || row.emailRefundedAt ? 'sent' : 'pending'
+}
+
 export function toOrder(row: Order) {
   return {
     id: row.id,
@@ -131,6 +143,9 @@ export function toOrder(row: Order) {
     paidWith: row.paidWith,
     buyer: row.buyer,
     buyerPhone: row.buyerPhone,
+    /** Only `toOrder` (admins) carries the address itself; every other view strips it. */
+    buyerEmail: row.buyerEmail,
+    emailStatus: emailStatusOf(row),
     ...(row.voucherSerial && row.voucherPin
       ? { voucher: { serial: row.voucherSerial, pin: row.voucherPin } }
       : {}),
@@ -148,7 +163,7 @@ export function toOrder(row: Order) {
  * stays, since the buyer paid it. Admins use `toOrder` itself.
  */
 export function toOrderFor(row: Order, viewerId: string | null | undefined) {
-  const order = toOrder(row)
+  const { buyerEmail: _address, ...order } = toOrder(row)
   const split = order.split
   return {
     ...order,
@@ -166,7 +181,7 @@ export function toOrderFor(row: Order, viewerId: string | null | undefined) {
  * nobody's business but the participants'.
  */
 export function toTrackedOrder(row: Order) {
-  const { split: _private, ...rest } = toOrder(row)
+  const { split: _private, buyerEmail: _address, emailStatus: _status, ...rest } = toOrder(row)
   return rest
 }
 

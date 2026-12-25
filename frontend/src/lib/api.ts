@@ -1302,6 +1302,7 @@ export interface PlaceOrderBody {
   productId: string
   recipient: string
   buyerPhone?: string
+  buyerEmail?: string
   buyerName?: string
   payWith: 'wallet' | 'momo'
   sellerCode?: string | null

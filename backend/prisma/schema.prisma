@@ -583,6 +583,19 @@ model Order {
   /// Set when the order failed and the buyer was made whole (FR-2.7).
   refunded Boolean @default(false)
 
+  /// Where the buyer asked for order notices, optional. Lower-cased. Used for
+  /// three emails only (received, delivered, refund sent), see
+  /// `OrderNoticesService`, never for anything else.
+  buyerEmail String? @map("buyer_email")
+  /// Each notice is claimed by setting its column, once, before it is sent, so
+  /// a repeat sweep or a second instance cannot send it twice. A failed send
+  /// leaves the claim in place and records why in `emailFailure`: at most once,
+  /// never a retry storm to a mistyped address.
+  emailReceivedAt  DateTime? @map("email_received_at")
+  emailDeliveredAt DateTime? @map("email_delivered_at")
+  emailRefundedAt  DateTime? @map("email_refunded_at")
+  emailFailure     String?   @map("email_failure")
+
   /// Set when an admin forced this order's outcome by hand (see
   /// `ReconcilerService.resolveManually`) rather than DataHub's own webhook or
   /// the reconciler's polling ever confirming it. Distinct from a `manual_`
