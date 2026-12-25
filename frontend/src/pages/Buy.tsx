@@ -573,7 +573,6 @@ export default function Buy() {
             <Field
               label="Email (optional)"
               htmlFor="buyer-email"
-              hint="We will email you three things only: order received, delivered, and a refund if one is sent. Nothing else."
               error={!emailOk ? 'That email does not look right.' : undefined}
             >
               <TextInput
