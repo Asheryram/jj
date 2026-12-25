@@ -51,6 +51,7 @@ export default function AdminOrders() {
   const [searchParams] = useSearchParams()
   const [inspecting, setInspecting] = useState<Order | null>(null)
   const [reversing, setReversing] = useState<Order | null>(null)
+  const [emailing, setEmailing] = useState<Order | null>(null)
   /** `?status=` links here from the Overview page's failed-orders callout. */
   const [filter, setFilter] = useState<Filter>(() => {
     const s = searchParams.get('status')
@@ -623,7 +624,7 @@ export default function AdminOrders() {
                     </div>
 
                     <div className="mt-2">
-                      <OrderStatusDetails order={order} onWhy={() => setInspecting(order)} />
+                      <OrderStatusDetails order={order} onWhy={() => setInspecting(order)} onEmail={() => setEmailing(order)} />
                     </div>
 
                     <div className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-slate-100 dark:border-slate-800 pt-2.5 text-sm">
@@ -702,7 +703,7 @@ export default function AdminOrders() {
                     </Td>
                     <Td className="tabular">{order.recipient}</Td>
                     <Td>
-                      <OrderStatusDetails order={order} onWhy={() => setInspecting(order)} />
+                      <OrderStatusDetails order={order} onWhy={() => setInspecting(order)} onEmail={() => setEmailing(order)} />
                     </Td>
                     <Td align="right" className="tabular font-semibold text-slate-900 dark:text-slate-50">
                       {cedis(order.salePrice)}
@@ -798,6 +799,11 @@ export default function AdminOrders() {
         }
       />
 
+      <OrderEmailModal
+        order={emailing}
+        onClose={() => setEmailing(null)}
+        onSaved={() => setReloadTick((n) => n + 1)}
+      />
       <ReverseOutcomeModal
         order={reversing}
         onClose={() => setReversing(null)}
@@ -883,6 +889,64 @@ function ReverseOutcomeModal({
   )
 }
 
+/** Add, change or remove the buyer's email on an order that is not delivered yet. */
+function OrderEmailModal({ order, onClose, onSaved }: { order: Order | null; onClose: () => void; onSaved: () => void }) {
+  const { pushToast } = useStore()
+  const [email, setEmail] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const key = order?.id ?? 'none'
+  const [lastKey, setLastKey] = useState(key)
+  if (key !== lastKey) { setLastKey(key); setEmail(order?.buyerEmail ?? ''); setError('') }
+
+  if (!order) return null
+
+  const submit = async (value: string | null) => {
+    const trimmed = value?.trim() ?? ''
+    if (trimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed)) { setError('That email does not look right.'); return }
+    setBusy(true)
+    try {
+      await api.setOrderEmail(order.id, trimmed || null)
+      onSaved()
+      pushToast({ tone: 'success', title: trimmed ? `Email saved on ${order.reference}` : `Email removed from ${order.reference}` })
+      onClose()
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : 'We could not save that.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal open onClose={onClose} title={`Buyer email · ${order.reference}`}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(email) }}>
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          {order.productName} to {order.recipient}. The buyer gets order received, delivered, and refund sent, and nothing else.
+        </p>
+        <Field label="Email" htmlFor="order-email" error={error}>
+          <TextInput
+            id="order-email"
+            type="email"
+            inputMode="email"
+            placeholder="buyer@example.com"
+            value={email}
+            invalid={Boolean(error)}
+            onChange={(e) => { setEmail(e.target.value); setError('') }}
+          />
+        </Field>
+        <div className="flex gap-2">
+          <Button type="submit" block loading={busy}>Save</Button>
+          {order.buyerEmail && (
+            <Button type="button" block variant="outline" disabled={busy} onClick={() => void submit(null)}>Remove</Button>
+          )}
+          <Button type="button" block disabled={busy} onClick={onClose}>Cancel</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 /** One label/value line in the mobile card fallback, the table's columns, stacked instead of scrolled. */
 function FinancialFigure({
   label,
@@ -919,7 +983,7 @@ function FinancialFigure({
  * table's Status column and the mobile card fallback below, so the two never
  * drift out of sync with each other.
  */
-function OrderStatusDetails({ order, onWhy }: { order: Order; onWhy: () => void }) {
+function OrderStatusDetails({ order, onWhy, onEmail }: { order: Order; onWhy: () => void; onEmail: () => void }) {
   return (
     <>
       {order.status === 'failed' && order.paymentCollected === false ? (
@@ -928,6 +992,15 @@ function OrderStatusDetails({ order, onWhy }: { order: Order; onWhy: () => void 
         <StatusBadge status={order.status} />
       )}
       <EmailBadge status={order.emailStatus} className="ml-1.5" />
+      {order.status !== 'completed' && (
+        <button
+          type="button"
+          onClick={onEmail}
+          className="ml-1.5 text-xs font-semibold text-brand-700 underline underline-offset-2 hover:text-brand-800 dark:text-brand-300"
+        >
+          {order.buyerEmail ? 'Change email' : 'Add email'}
+        </button>
+      )}
       {order.dispatchUnresolved && (
         <span
           className="ml-1.5 inline-block"

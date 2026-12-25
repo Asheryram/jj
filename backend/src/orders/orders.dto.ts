@@ -220,3 +220,12 @@ export class ReverseOrderOutcomeDto {
   @IsIn(['completed', 'failed'])
   expectedStatus?: 'completed' | 'failed'
 }
+
+/** An admin adding, correcting or removing the buyer's email on an existing order. */
+export class SetOrderEmailDto {
+  /** Blank or null removes it. */
+  @IsOptional()
+  @IsEmail({}, { message: 'That email does not look right.' })
+  @MaxLength(120)
+  email?: string | null
+}

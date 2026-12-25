@@ -140,3 +140,53 @@ test('badge states', () => {
   assert.equal(emailStatusOf(order({ emailReceivedAt: new Date() })), 'sent')
   assert.equal(emailStatusOf(order({ emailFailure: 'received: x' })), 'failed')
 })
+
+// ── Adding an email to an order that already exists ──────────────────────────
+
+import { OrdersService } from './orders.service'
+
+function ordersWith(row: Order | null) {
+  let saved: Record<string, unknown> | null = null
+  const service = Object.create(OrdersService.prototype) as OrdersService
+  ;(service as unknown as { prisma: unknown }).prisma = {
+    order: {
+      findUnique: async () => row,
+      update: async ({ data }: { data: Record<string, unknown> }) => {
+        saved = data
+        return { ...(row as Order), ...data } as Order
+      },
+    },
+  }
+  return { service, saved: () => saved }
+}
+
+test('an admin can add an email to an order still in progress; it is lower-cased', async () => {
+  const { service, saved } = ordersWith(order({ buyerEmail: null }))
+  const result = await service.setBuyerEmail('o1', '  Kofi@Example.COM ')
+  assert.equal(saved()!.buyerEmail, 'kofi@example.com')
+  assert.equal(result.buyerEmail, 'kofi@example.com')
+})
+
+test('a completed order cannot be given an email', async () => {
+  const { service } = ordersWith(order({ status: 'completed' }))
+  await assert.rejects(() => service.setBuyerEmail('o1', 'a@b.co'), /already delivered/)
+})
+
+test('fixing a typo reopens the notice that failed, and clears the failure', async () => {
+  const { service, saved } = ordersWith(order({ emailFailure: 'received: bad address', emailReceivedAt: new Date() }))
+  await service.setBuyerEmail('o1', 'right@example.com')
+  assert.equal(saved()!.emailReceivedAt, null)
+  assert.equal(saved()!.emailFailure, null)
+})
+
+test('removing the email just clears it and releases nothing', async () => {
+  const { service, saved } = ordersWith(order({ emailFailure: 'received: x', emailReceivedAt: new Date() }))
+  await service.setBuyerEmail('o1', '')
+  assert.equal(saved()!.buyerEmail, null)
+  assert.equal('emailReceivedAt' in saved()!, false)
+})
+
+test('an unknown order is refused', async () => {
+  const { service } = ordersWith(null)
+  await assert.rejects(() => service.setBuyerEmail('nope', 'a@b.co'), /does not exist/)
+})

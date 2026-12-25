@@ -276,6 +276,38 @@ export class OrdersService {
     return this.forViewer(order, user)
   }
 
+  /**
+   * Add, change or remove the buyer's email on an order that is still in
+   * progress (or failed), for a buyer who gave it to an agent or to support
+   * instead of at checkout.
+   *
+   * Refused once the order is completed: its "delivered" notice would go out
+   * late and out of context, and there is nothing left to tell the buyer. A new
+   * address also reopens any notice that failed to send to the old one (its
+   * claim is released), so a typo fixed here is not lost. Notices already sent
+   * to a previous address are not sent again.
+   */
+  async setBuyerEmail(orderId: string, raw: string | null | undefined) {
+    const email = raw?.trim().toLowerCase() || null
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } })
+    if (!order) throw new NotFoundError('That order does not exist.')
+    if (order.status === 'completed') {
+      throw new ValidationError('This order is already delivered, so there is nothing left to email about.')
+    }
+
+    const reopen: Prisma.OrderUpdateInput = {}
+    const failedKind = order.emailFailure?.split(':')[0]
+    if (email && failedKind === 'received') reopen.emailReceivedAt = null
+    if (email && failedKind === 'delivered') reopen.emailDeliveredAt = null
+    if (email && failedKind === 'refunded') reopen.emailRefundedAt = null
+
+    const updated = await this.prisma.order.update({
+      where: { id: orderId },
+      data: { buyerEmail: email, emailFailure: null, ...reopen },
+    })
+    return toOrder(updated)
+  }
+
   /** Admins see the whole split; anyone else only their own share, see `toOrderFor`. */
   private forViewer(order: Order, user: AuthUser | undefined) {
     return user && isAdminRole(user.role) ? toOrder(order) : toOrderFor(order, user?.id)

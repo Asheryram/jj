@@ -16,6 +16,7 @@ import {
   ReorderDto,
   ProviderReferenceDto,
   ResolveOrderDto,
+  SetOrderEmailDto,
   RetryDispatchDto,
   ReverseOrderOutcomeDto,
   TrackOrderDto,
@@ -182,6 +183,17 @@ export class OrdersController {
   @ApiBearerAuth()
   checkNow(@Param('id') id: string) {
     return this.reconciler.checkOrderByAdmin(id)
+  }
+
+  /**
+   * Add, change or remove the buyer's email on an order that is not completed
+   * yet, see `OrdersService.setBuyerEmail`. Any admin.
+   */
+  @Post(':id/email')
+  @Roles('admin')
+  @ApiBearerAuth()
+  setEmail(@Param('id') id: string, @Body() dto: SetOrderEmailDto) {
+    return this.orders.setBuyerEmail(id, dto.email)
   }
 
   /** Type in the reference from the delivery partner's dashboard, see `ReconcilerService.attachProviderReference`. */
