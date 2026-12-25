@@ -103,6 +103,7 @@ export default function Buy() {
   const [touched, setTouched] = useState(false)
   const [ownNumber, setOwnNumber] = useState(true)
   const [buyerPhone, setBuyerPhone] = useState('')
+  const [buyerEmail, setBuyerEmail] = useState('')
   const [payChoice, setPayChoice] = useState<'wallet' | 'momo' | null>(null)
   const [orderId, setOrderId] = useState<string | null>(null)
   const [placing, setPlacing] = useState(false)
@@ -215,6 +216,8 @@ export default function Buy() {
   const check = recipient.trim() ? checkPhone(recipient) : null
 
   const receiptCheck = ownNumber ? check : buyerPhone.trim() ? checkPhone(buyerPhone) : null
+  // Optional. Blank is fine; a half-typed address is flagged, never silently dropped.
+  const emailOk = !buyerEmail.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(buyerEmail.trim())
 
   const isCustomer = session?.role === 'customer'
   /**
@@ -250,6 +253,7 @@ export default function Buy() {
         recipient: check.phone,
         buyerName: session?.name ?? 'Guest',
         buyerPhone: phone,
+        ...(emailOk && buyerEmail.trim() ? { buyerEmail: buyerEmail.trim() } : {}),
         payWith,
         sellerCode: effectiveSeller,
       })
@@ -562,6 +566,27 @@ export default function Buy() {
                 />
               </Field>
             )}
+          </div>
+
+          {/* Optional email for the three order notices */}
+          <div className="mt-4 border-t border-slate-100 dark:border-slate-800 pt-4">
+            <Field
+              label="Email (optional)"
+              htmlFor="buyer-email"
+              hint="We will email you three things only: order received, delivered, and a refund if one is sent. Nothing else."
+              error={!emailOk ? 'That email does not look right.' : undefined}
+            >
+              <TextInput
+                id="buyer-email"
+                type="email"
+                inputMode="email"
+                autoComplete="email"
+                placeholder="you@example.com"
+                value={buyerEmail}
+                invalid={!emailOk}
+                onChange={(event) => setBuyerEmail(event.target.value)}
+              />
+            </Field>
           </div>
 
           {/* Payment method */}

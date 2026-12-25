@@ -1,5 +1,6 @@
 import {
   IsBoolean,
+  IsEmail,
   IsIn,
   IsOptional,
   IsString,
@@ -23,6 +24,15 @@ export class PlaceOrderDto {
   @IsOptional()
   @Matches(GH_PHONE, { message: 'A Ghana number needs 10 digits.' })
   buyerPhone?: string
+
+  /**
+   * Optional. Where the buyer wants three notices: order received, delivered,
+   * refund sent. Nothing else is ever sent to it.
+   */
+  @IsOptional()
+  @IsEmail({}, { message: 'That email does not look right.' })
+  @MaxLength(120)
+  buyerEmail?: string
 
   /** FR-4.8, a guest gives a name or gets 'Guest'. */
   @IsOptional()
@@ -209,4 +219,13 @@ export class ReverseOrderOutcomeDto {
   @IsOptional()
   @IsIn(['completed', 'failed'])
   expectedStatus?: 'completed' | 'failed'
+}
+
+/** An admin adding, correcting or removing the buyer's email on an existing order. */
+export class SetOrderEmailDto {
+  /** Blank or null removes it. */
+  @IsOptional()
+  @IsEmail({}, { message: 'That email does not look right.' })
+  @MaxLength(120)
+  email?: string | null
 }

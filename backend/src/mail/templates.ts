@@ -168,3 +168,68 @@ export function resetMail(input: { to: string; name: string; shopName: string; l
     ),
   }
 }
+
+/**
+ * The three notices a buyer who left an email gets, nothing more:
+ * received (payment confirmed), delivered, and refund sent.
+ *
+ * The number is masked: an email address is not a verified identity, and the
+ * full recipient number should not sit in a message that may reach someone who
+ * mistyped. The reference is the one thing the buyer needs to quote.
+ */
+export type OrderNoticeKind = 'received' | 'delivered' | 'refunded'
+
+export function maskPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '')
+  if (digits.length < 6) return '••••'
+  return `${digits.slice(0, 3)}••••${digits.slice(-2)}`
+}
+
+export function orderNoticeMail(input: {
+  kind: OrderNoticeKind
+  to: string
+  shopName: string
+  reference: string
+  productName: string
+  recipient: string
+  /** Pesewas. For a refund, what went back; otherwise what was paid. */
+  amount: number
+}): Mail {
+  const ghs = `GHS ${(input.amount / 100).toFixed(2)}`
+  const number = maskPhone(input.recipient)
+  const copy = {
+    received: {
+      subject: `We got your order ${input.reference}`,
+      heading: 'We received your order',
+      line: `Your payment of ${ghs} for ${input.productName} is confirmed. We are sending it to ${number} now.`,
+    },
+    delivered: {
+      subject: `Delivered: ${input.productName} (${input.reference})`,
+      heading: 'Your bundle was delivered',
+      line: `${input.productName} has been delivered to ${number}.`,
+    },
+    refunded: {
+      subject: `Refund sent for order ${input.reference}`,
+      heading: 'Your refund has been sent',
+      line: `We could not complete ${input.productName}, so ${ghs} has been sent back to you. Mobile Money refunds can take a little while to show.`,
+    },
+  }[input.kind]
+
+  const body =
+    `<p style="margin:0 0 16px;font-size:15px;line-height:1.6">${escape(copy.line)}</p>` +
+    `<p style="margin:0;font-size:14px;color:#475569">Reference: <strong style="color:#0f172a">${escape(input.reference)}</strong></p>`
+  const html = wrap(
+    input.shopName,
+    copy.heading,
+    body,
+    `You are getting this because this email was given when order ${escape(input.reference)} was placed on ${escape(input.shopName)}. We only send three messages per order, and nothing else.`,
+  )
+  const text = [
+    copy.line,
+    '',
+    `Reference: ${input.reference}`,
+    '',
+    `You are getting this because this email was given when the order was placed on ${input.shopName}. We only send three messages per order, and nothing else.`,
+  ].join('\n')
+  return { to: input.to, subject: copy.subject, text, html }
+}

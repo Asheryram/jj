@@ -1302,6 +1302,7 @@ export interface PlaceOrderBody {
   productId: string
   recipient: string
   buyerPhone?: string
+  buyerEmail?: string
   buyerName?: string
   payWith: 'wallet' | 'momo'
   sellerCode?: string | null
@@ -1853,6 +1854,9 @@ export const api = {
    * answer; a delivered or failed one is checked again, and flagged if the
    * provider now says otherwise (`conflict`). `message` says what was found.
    */
+  /** Add, change or remove the buyer's email on an order that is not delivered yet. Any admin. */
+  setOrderEmail: (id: string, email: string | null) =>
+    request<Order>(`/orders/${id}/email`, { method: 'POST', body: { email } }),
   checkOrderNow: (id: string) =>
     request<{ settled: boolean; providerStatus?: string | null; conflict?: boolean; changed?: boolean; message?: string }>(
       `/orders/${id}/check-now`,

@@ -206,6 +206,12 @@ export interface Order {
   /** Set when the order failed and the buyer was refunded (FR-2.7). */
   refunded?: boolean
   /**
+   * What the optional buyer-email notices did for this order. Everyone sees the
+   * badge; only admins ever receive `buyerEmail` itself.
+   */
+  emailStatus?: 'none' | 'pending' | 'sent' | 'failed'
+  buyerEmail?: string | null
+  /**
    * Only meaningful when `status === 'failed'`, undefined otherwise. `false`
    * means a Mobile Money charge never actually went through, nothing was
    * ever taken, so there is nothing owed back and nothing to retry except the
